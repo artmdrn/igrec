@@ -168,7 +168,7 @@ Done when:
 - [x] Show streaks only in `/settings` and `/write`.
 - [x] Never expose streaks publicly or through public profile pages.
 - [x] Email subject shifts from `>` to `>>` if the user has not posted today.
-- Keep the tone informational, not guilt-driven.
+- [x] Keep the tone informational, not guilt-driven.
 
 Done when:
 

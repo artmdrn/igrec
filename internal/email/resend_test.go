@@ -29,3 +29,20 @@ func TestDailyPromptOmitsOnThisDayWhenEmpty(t *testing.T) {
 		t.Fatalf("expected first-email help text, got %q", body)
 	}
 }
+
+func TestDailyPromptKeepsStreakToneInformational(t *testing.T) {
+	body := strings.ToLower(DailyPrompt("author", "ember", true, "https://igrec.net/u/token", "marble"))
+
+	for _, phrase := range []string{
+		"streak",
+		"missed",
+		"don't forget",
+		"keep it going",
+		"you haven't",
+		"you have not",
+	} {
+		if strings.Contains(body, phrase) {
+			t.Fatalf("expected informational daily prompt without %q, got %q", phrase, body)
+		}
+	}
+}
