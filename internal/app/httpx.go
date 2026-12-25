@@ -3,8 +3,8 @@ package app
 import (
 	"errors"
 	"log"
-	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -152,23 +152,26 @@ func (l *rateLimiter) allow(key string, limit int, window time.Duration) bool {
 	return true
 }
 
+// clientKey names the visitor for rate limits. The headers with the visitor's
+// address count only when they come from a proxy on this machine or its
+// network; anyone else could write a new one for every request.
 func clientKey(r *http.Request) string {
-	for _, header := range []string{"CF-Connecting-IP", "X-Real-IP"} {
-		if value := strings.TrimSpace(r.Header.Get(header)); value != "" {
-			return value
+	peer, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return "unknown"
+	}
+	addr := peer.Addr().Unmap()
+	if addr.IsLoopback() || addr.IsPrivate() {
+		for _, header := range []string{"CF-Connecting-IP", "X-Real-IP"} {
+			if visitor, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get(header))); err == nil {
+				addr = visitor.Unmap()
+				break
+			}
 		}
 	}
-	if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwarded != "" {
-		if first := strings.TrimSpace(strings.Split(forwarded, ",")[0]); first != "" {
-			return first
-		}
+	if addr.Is6() {
+		// One IPv6 visitor has at least a /64 to pick addresses from.
+		return netip.PrefixFrom(addr.WithZone(""), 64).Masked().String()
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil && host != "" {
-		return host
-	}
-	if r.RemoteAddr != "" {
-		return r.RemoteAddr
-	}
-	return "unknown"
+	return addr.String()
 }

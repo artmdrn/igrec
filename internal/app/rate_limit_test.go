@@ -24,12 +24,26 @@ func TestRateLimiterAllowsWithinLimit(t *testing.T) {
 	}
 }
 
-func TestClientKeyPrefersCloudflareHeader(t *testing.T) {
-	req := httptest.NewRequest("GET", "/", nil)
-	req.RemoteAddr = "127.0.0.1:1234"
-	req.Header.Set("CF-Connecting-IP", "203.0.113.8")
-	if got := clientKey(req); got != "203.0.113.8" {
-		t.Fatalf("clientKey = %q", got)
+func TestClientKey(t *testing.T) {
+	for _, tc := range []struct {
+		name, peer, cloudflare, realIP, want string
+	}{
+		{"behind Cloudflare and nginx", "127.0.0.1:1234", "203.0.113.8", "198.51.100.1", "203.0.113.8"},
+		{"nginx checked the address", "127.0.0.1:1234", "", "203.0.113.8", "203.0.113.8"},
+		{"proxy in front of a container", "172.17.0.1:1234", "", "203.0.113.8", "203.0.113.8"},
+		{"no proxy, forged headers", "203.0.113.9:1234", "198.51.100.1", "198.51.100.2", "203.0.113.9"},
+		{"not an address", "127.0.0.1:1234", "junk", "", "127.0.0.1"},
+		{"IPv6 network", "[::1]:1234", "2001:db8:1:2:3:4:5:6", "", "2001:db8:1:2::/64"},
+		{"IPv4 in IPv6", "[::ffff:127.0.0.1]:1234", "::ffff:203.0.113.8", "", "203.0.113.8"},
+	} {
+		req := httptest.NewRequest("GET", "/", nil)
+		req.RemoteAddr = tc.peer
+		req.Header.Set("CF-Connecting-IP", tc.cloudflare)
+		req.Header.Set("X-Real-IP", tc.realIP)
+		req.Header.Set("X-Forwarded-For", "198.51.100.3")
+		if got := clientKey(req); got != tc.want {
+			t.Errorf("%s: clientKey = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 

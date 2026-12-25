@@ -83,6 +83,8 @@ sudo chmod 755 "$app/bin/igrec"
 for unit in igrec igrec-daily-email igrec-activitypub-retry igrec-backup; do
   sudo cp "deploy/systemd/$unit".* "$units/"
 done
+sudo bash deploy/cloudflare-ips.sh "$root/etc/nginx/snippets/igrec-cloudflare.conf" ||
+  echo "WARNING: no new Cloudflare address ranges; run deploy/cloudflare-ips.sh again later"
 sudo cp deploy/nginx/igrec.net "$site"
 sudo ln -sf "$site" "$root/etc/nginx/sites-enabled/igrec.net"
 sudo systemctl daemon-reload

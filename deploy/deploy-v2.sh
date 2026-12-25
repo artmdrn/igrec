@@ -77,6 +77,8 @@ sudo systemctl daemon-reload
 sudo systemctl enable igrec-v2
 sudo systemctl restart igrec-v2
 
+sudo bash deploy/cloudflare-ips.sh ||
+  echo "WARNING: no new Cloudflare address ranges; run deploy/cloudflare-ips.sh again later"
 sudo cp deploy/nginx/v2.igrec.net /etc/nginx/sites-available/v2.igrec.net
 sudo ln -sf /etc/nginx/sites-available/v2.igrec.net /etc/nginx/sites-enabled/v2.igrec.net
 sudo nginx -t
