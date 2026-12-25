@@ -4,6 +4,7 @@ import (
 	"html/template"
 	"net/http"
 	"strings"
+	"sync"
 
 	"igrec.net/igrec/internal/store"
 )
@@ -37,6 +38,7 @@ type App struct {
 	db             *store.DB
 	templates      *template.Template
 	operatorEmails map[string]struct{}
+	palettes       sync.Map // upload path to palette
 	limiter        *rateLimiter
 	outbound       *http.Client
 }

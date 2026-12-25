@@ -205,3 +205,27 @@ func TestDeletingAnAccountDeletesItsPhotos(t *testing.T) {
 		t.Errorf("another account lost its photo: %v", err)
 	}
 }
+
+func TestImagePaletteIsDecodedOnce(t *testing.T) {
+	a := testApp(t)
+	var photo bytes.Buffer
+	if err := png.Encode(&photo, image.NewRGBA(image.Rect(0, 0, 64, 64))); err != nil {
+		t.Fatal(err)
+	}
+	a.cfg.UploadDir = t.TempDir()
+	imageURL, err := a.storeImageBytes(photo.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, ok := a.imagePalette(imageURL)
+	if !ok {
+		t.Fatal("no palette")
+	}
+	path, _ := a.uploadPath(imageURL)
+	if err := os.WriteFile(path, []byte("no longer an image"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if again, ok := a.imagePalette(imageURL); !ok || again != first {
+		t.Fatalf("palette read again: %v %v", again, ok)
+	}
+}

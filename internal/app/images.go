@@ -72,6 +72,7 @@ func (a *App) uploadPath(imageURL string) (string, bool) {
 func (a *App) deleteUploads(posts []store.Post) {
 	for _, post := range posts {
 		if path, ok := a.uploadPath(post.ImageURL.String); ok {
+			a.palettes.Delete(path)
 			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 				log.Printf("delete upload failed post=%d err=%v", post.ID, err)
 			}
@@ -365,6 +366,10 @@ func (a *App) imagePalette(imageURL string) (palette, bool) {
 	if !ok {
 		return palette{}, false
 	}
+	// A stored image never changes, and decoding it takes about 30 ms.
+	if cached, ok := a.palettes.Load(path); ok {
+		return cached.(palette), true
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return palette{}, false
@@ -379,7 +384,9 @@ func (a *App) imagePalette(imageURL string) (palette, bool) {
 	if luminance > 0.62 {
 		text = "#080a0f"
 	}
-	return palette{accent: accent, text: text}, true
+	value := palette{accent: accent, text: text}
+	a.palettes.Store(path, value)
+	return value, true
 }
 
 func (a *App) imageDimensions(imageURL string) (int, int, bool) {
