@@ -67,55 +67,5 @@ jobs:
           ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
           ORACLE_USER: ${{ secrets.ORACLE_USER }}
         run: |
-          ssh -i ~/.ssh/oracle "${ORACLE_USER:-ubuntu}@${ORACLE_HOST}" <<'REMOTE'
-          set -euo pipefail
-          sudo mkdir -p /opt/igrec/src /opt/igrec/bin /opt/igrec/data
-          sudo find /opt/igrec/src -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-          sudo tar -xzf /tmp/igrec-deploy.tgz -C /opt/igrec/src
-          sudo chown -R "$USER:$USER" /opt/igrec/src
-          cd /opt/igrec/src
-          go test ./...
-          CGO_ENABLED=1 go build -o /tmp/igrec-bin ./cmd/igrec
-          if sudo test -x /opt/igrec/bin/igrec; then
-            sudo cp /opt/igrec/bin/igrec /opt/igrec/bin/igrec.previous
-          fi
-          if sudo test -f /etc/nginx/sites-available/igrec.net; then
-            sudo cp /etc/nginx/sites-available/igrec.net /etc/nginx/sites-available/igrec.net.previous
-          fi
-          rollback_deploy() {
-            status=$?
-            trap - ERR
-            if sudo test -f /etc/nginx/sites-available/igrec.net.previous; then
-              echo "Deploy failed; restoring previous nginx site"
-              sudo cp /etc/nginx/sites-available/igrec.net.previous /etc/nginx/sites-available/igrec.net
-              sudo nginx -t && sudo systemctl reload nginx || true
-            fi
-            if sudo test -x /opt/igrec/bin/igrec.previous; then
-              echo "Deploy failed; restoring previous igrec binary"
-              sudo cp /opt/igrec/bin/igrec.previous /opt/igrec/bin/igrec
-              sudo chown igrec:igrec /opt/igrec/bin/igrec
-              sudo chmod 755 /opt/igrec/bin/igrec
-              sudo systemctl restart igrec || true
-            fi
-            exit "$status"
-          }
-          trap rollback_deploy ERR
-          sudo mv /tmp/igrec-bin /opt/igrec/bin/igrec
-          sudo chown -R igrec:igrec /opt/igrec
-          sudo chmod 755 /opt/igrec/bin/igrec
-          sudo cp deploy/systemd/igrec.service /etc/systemd/system/igrec.service
-          sudo cp deploy/systemd/igrec-daily-email.service /etc/systemd/system/igrec-daily-email.service
-          sudo cp deploy/systemd/igrec-daily-email.timer /etc/systemd/system/igrec-daily-email.timer
-          sudo cp deploy/nginx/igrec.net /etc/nginx/sites-available/igrec.net
-          sudo ln -sf /etc/nginx/sites-available/igrec.net /etc/nginx/sites-enabled/igrec.net
-          sudo systemctl daemon-reload
-          sudo nginx -t
-          sudo systemctl reload nginx
-          sudo systemctl enable --now igrec-daily-email.timer
-          sudo systemctl restart igrec
-          systemctl is-active igrec
-          curl -fsS -H 'Host: igrec.net' http://127.0.0.1/healthz
-          curl -fsSk -H 'Host: igrec.net' https://127.0.0.1/healthz
-          curl -fsS -H 'Host: igrec.net' http://127.0.0.1/ >/dev/null
-          trap - ERR
-          REMOTE
+          ssh -i ~/.ssh/oracle "${ORACLE_USER:-ubuntu}@${ORACLE_HOST}" \
+            'tar -xzOf /tmp/igrec-deploy.tgz ./deploy/release.sh > /tmp/igrec-release.sh && bash /tmp/igrec-release.sh'

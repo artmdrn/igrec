@@ -16,10 +16,12 @@ Backups are written to:
 /opt/igrec/data/backups/igrec-YYYYMMDDTHHMMSSZ.sqlite.gz
 ```
 
-The timer runs daily at 03:10 Europe/Paris:
+The timer runs daily at 03:10 Europe/Paris. The Deploy workflow installs and
+starts it; check it with:
 
 ```sh
-sudo systemctl enable --now igrec-backup.timer
+systemctl list-timers igrec-backup.timer
+ls -lt /opt/igrec/data/backups | head
 ```
 
 ## Restore Drill

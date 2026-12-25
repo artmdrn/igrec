@@ -36,5 +36,8 @@ jobs:
       - name: Test email worker
         run: node --test cloudflare/email-worker.test.mjs
 
+      - name: Test release script
+        run: ./deploy/release_test.sh
+
       - name: Build
         run: go build ./cmd/igrec

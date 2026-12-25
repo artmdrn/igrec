@@ -48,16 +48,23 @@ Total downtime is a few seconds: one binary swap and a restart.
    git checkout main && git merge --ff-only v2 && git push
    ```
 
-2. Back up production data:
+2. Back up production data with the running version. This needs no
+   `sqlite3` on the host:
 
    ```sh
-   ssh ubuntu@79.72.31.189 'sudo -u igrec sqlite3 /opt/igrec/data/igrec.db ".backup /opt/igrec/data/backups/pre-v2-$(date +%Y%m%d-%H%M).db"'
+   ssh ubuntu@79.72.31.189 'sudo systemd-run --wait --pipe -p User=igrec \
+     -p WorkingDirectory=/opt/igrec/src -p EnvironmentFile=/opt/igrec/.env \
+     -E BACKUP_DIR=/opt/igrec/data/backups /opt/igrec/bin/igrec backup-sqlite'
    ```
 
+   It prints the path of the new `igrec-<stamp>.sqlite.gz`.
+
 3. Deploy to production exactly as usual: run the GitHub **Deploy**
-   workflow (it tars source, builds on Oracle, replaces
-   `/opt/igrec/bin/igrec`, restarts `igrec.service`). The v2 binary
-   runs the additive migrations on first boot. Keep `/opt/igrec/.env`
+   workflow (it tars source, builds on Oracle, swaps
+   `/opt/igrec/src` and `/opt/igrec/bin/igrec`, restarts
+   `igrec.service`, and restores both if the new version is not
+   healthy). The v2 binary runs the additive migrations on first boot.
+   Keep `/opt/igrec/.env`
    as is — `BASE_URL=https://igrec.net` stays.
 
 4. Verify:
@@ -82,17 +89,21 @@ Total downtime is a few seconds: one binary swap and a restart.
 
 ## Rollback
 
-The previous binary still exists until the next deploy overwrites it.
-Re-run the Deploy workflow from the last v1 commit, or on the host:
+A deploy that fails its health checks rolls itself back. To go back
+later, restore the previous source together with the previous binary: v1
+reads its templates from the source directory and does not start with
+v2's. Both are kept until the next deploy.
 
 ```sh
 ssh ubuntu@79.72.31.189
-cd /opt/igrec/src && sudo git -C . log --oneline -3   # if needed
-# restore DB only if something wrote bad data:
+cd /opt/igrec
 sudo systemctl stop igrec
-sudo -u igrec cp /opt/igrec/data/backups/pre-v2-<stamp>.db /opt/igrec/data/igrec.db
+sudo mv src src.failed && sudo mv src.previous src
+sudo cp -a bin/igrec.previous bin/igrec
 sudo systemctl start igrec
+curl -fsS https://igrec.net/healthz
 ```
 
 v2's schema additions are additive, so running the old binary against a
-v2-migrated database is safe.
+v2-migrated database is safe. Restore the database only if something
+wrote bad data; `deploy/BACKUPS.md` has the steps.

@@ -61,6 +61,14 @@ ssh ubuntu@79.72.31.189 'systemctl status igrec --no-pager; sudo nginx -t; sudo 
 - `nginx -t` reports config is successful.
 - Origin certificate and key files exist.
 
+Deploy also installs and starts three timers. `systemctl list-timers
+'igrec*'` should show all of them:
+
+- `igrec-daily-email.timer`: daily prompts by email and push.
+- `igrec-activitypub-retry.timer`: failed fediverse deliveries, and the
+  announcement of an account move, every 10 minutes.
+- `igrec-backup.timer`: nightly database backup, see `deploy/BACKUPS.md`.
+
 ## 5) Email path checks
 
 - Magic-link sender uses `LOGIN_EMAIL_FROM` (`!@igrec.net` path).
@@ -69,7 +77,12 @@ ssh ubuntu@79.72.31.189 'systemctl status igrec --no-pager; sudo nginx -t; sudo 
 
 ## 6) Rollback
 
-If deploy smoke checks fail, the Deploy workflow restores
-`/opt/igrec/bin/igrec.previous` and restarts `igrec.service`
-automatically. Confirm service health with sections 3 and 4, then fix the
-failed commit before running Deploy again.
+The Deploy workflow runs `deploy/release.sh` on the host. It builds and
+tests next to the running version, so a failed build changes nothing. If
+the new version is not healthy within about 20 seconds, the script puts
+the previous source, binary and nginx site back and restarts
+`igrec.service`. Confirm service health with sections 3 and 4, then fix
+the failed commit before running Deploy again.
+
+To go back by hand after a deploy that passed its checks, use the
+commands in `deploy/V2_SWITCHOVER.md` under Rollback.
