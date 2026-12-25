@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -885,4 +886,91 @@ func TestSuspendUserBlocksSessionsAndAuthLookups(t *testing.T) {
 	if unsuspended.SuspendedAt.Valid {
 		t.Fatal("expected user to be unsuspended")
 	}
+}
+
+func TestSuspendedAuthorsDisappearUntilUnsuspended(t *testing.T) {
+	db := testDB(t)
+	users := map[string]User{}
+	for _, name := range []string{"reader", "good", "banned"} {
+		user, err := db.CreateUser(name, name+"@example.com")
+		if err != nil {
+			t.Fatal(err)
+		}
+		users[name] = user
+	}
+	reader, banned := users["reader"], users["banned"]
+	for _, author := range []string{"good", "banned"} {
+		if _, err := db.CreatePost(users[author].ID, "echo", nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.CreateUserFollow(reader.ID, users[author].ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.SetEmailOptIn(reader.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertPushSubscription(reader.ID, "https://push.example/1", "p", "a"); err != nil {
+		t.Fatal(err)
+	}
+	bannedPost, err := db.LatestPostByUser("banned")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	authors := func(posts []Post, err error) []string {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := []string{}
+		for _, post := range posts {
+			names = append(names, post.Username)
+		}
+		return names
+	}
+	single := func(post Post, err error) []string {
+		if errors.Is(err, sql.ErrNoRows) {
+			return []string{}
+		}
+		return authors([]Post{post}, err)
+	}
+	check := func(state string, both, onlyBanned, newest []string) {
+		t.Helper()
+		yesterday := time.Now().Add(-24 * time.Hour)
+		emails, err := db.DailyEmailCandidates("2020-01-01", 10)
+		if err != nil || len(emails) != 1 {
+			t.Fatalf("daily email candidates %v, err=%v", emails, err)
+		}
+		pushes, err := db.DailyPushCandidates("2020-01-01", 10)
+		if err != nil || len(pushes) != 1 {
+			t.Fatalf("daily push candidates %v, err=%v", pushes, err)
+		}
+		for name, got := range map[string][2][]string{
+			"firehose":     {authors(db.Firehose(10)), both},
+			"next page":    {authors(db.FirehoseBefore(bannedPost.ID+1, 10)), both},
+			"today":        {authors(db.PostsSince(yesterday, 10)), both},
+			"friends":      {authors(db.FriendPosts(reader.ID, 10)), both},
+			"echoes":       {authors(db.PostsByWord("echo", 0, 10)), both},
+			"post by id":   {single(db.PostByID(bannedPost.ID)), onlyBanned},
+			"post by word": {single(db.PostByUserWord("banned", "echo")), onlyBanned},
+			"daily email":  {{emails[0].Post.V.Username}, newest},
+			"daily push":   {{pushes[0].Post.V.Username}, newest},
+		} {
+			if !slices.Equal(got[0], got[1]) {
+				t.Errorf("%s, %s: got %v, want %v", state, name, got[0], got[1])
+			}
+		}
+	}
+
+	all := []string{"banned", "good"}
+	check("active", all, []string{"banned"}, []string{"banned"})
+	if err := db.SuspendUser(banned.ID); err != nil {
+		t.Fatal(err)
+	}
+	check("suspended", []string{"good"}, []string{}, []string{"good"})
+	if err := db.UnsuspendUser(banned.ID); err != nil {
+		t.Fatal(err)
+	}
+	check("unsuspended", all, []string{"banned"}, []string{"banned"})
 }

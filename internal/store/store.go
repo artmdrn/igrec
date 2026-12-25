@@ -1313,6 +1313,7 @@ left join posts on posts.id = (
       and posts.user_id != users.id
     )
   )
+  and posts.user_id not in (select id from users suspended_authors where suspended_at is not null)
   and exists (select 1 from posts recent_author_posts where recent_author_posts.user_id = posts.user_id and recent_author_posts.created_at >= datetime('now', '-1 year'))
   order by posts.created_at desc, posts.id desc
   limit 1
@@ -1408,6 +1409,7 @@ left join posts on posts.id = (
       and posts.user_id != users.id
     )
   )
+  and posts.user_id not in (select id from users suspended_authors where suspended_at is not null)
   and exists (select 1 from posts recent_author_posts where recent_author_posts.user_id = posts.user_id and recent_author_posts.created_at >= datetime('now', '-1 year'))
   order by posts.created_at desc, posts.id desc
   limit 1
@@ -1613,7 +1615,7 @@ func (db *DB) PostByID(id int64) (Post, error) {
 select posts.id, posts.user_id, users.username, posts.word, posts.image_url, posts.image_focus_x, posts.image_focus_y, posts.created_at,
        coalesce((select max(owner_posts.created_at) < datetime('now', '-1 year') from posts owner_posts where owner_posts.user_id = users.id), 0)
 from posts join users on users.id = posts.user_id
-where posts.id = ?`, id).
+where posts.id = ? and `+activeUserFilter, id).
 		Scan(&post.ID, &post.UserID, &post.Username, &post.Word, &post.ImageURL, &post.FocusX, &post.FocusY, &post.CreatedAt, &post.Quiet)
 	return post, err
 }
@@ -1624,7 +1626,7 @@ func (db *DB) PostByUserWord(username, value string) (Post, error) {
 select posts.id, posts.user_id, users.username, posts.word, posts.image_url, posts.image_focus_x, posts.image_focus_y, posts.created_at,
        coalesce((select max(owner_posts.created_at) < datetime('now', '-1 year') from posts owner_posts where owner_posts.user_id = users.id), 0)
 from posts join users on users.id = posts.user_id
-where users.username = ? and posts.word = ?
+where users.username = ? and posts.word = ? and `+activeUserFilter+`
 order by posts.created_at desc, posts.id desc
 limit 1`, username, value).
 		Scan(&post.ID, &post.UserID, &post.Username, &post.Word, &post.ImageURL, &post.FocusX, &post.FocusY, &post.CreatedAt, &post.Quiet)
@@ -1732,13 +1734,15 @@ func (db *DB) count(query string, args ...any) (int, error) {
 	return count, err
 }
 
+// posts returns posts of accounts that are not suspended. where starts with
+// "where".
 func (db *DB) posts(where string, limit int, args ...any) ([]Post, error) {
 	args = append(args, limit)
 	rows, err := db.Query(fmt.Sprintf(`
 select posts.id, posts.user_id, users.username, posts.word, posts.image_url, posts.image_focus_x, posts.image_focus_y, posts.created_at,
        coalesce((select max(owner_posts.created_at) < datetime('now', '-1 year') from posts owner_posts where owner_posts.user_id = users.id), 0)
 from posts join users on users.id = posts.user_id
-%s
+%s and `+activeUserFilter+`
 order by posts.created_at desc, posts.id desc
 limit ?`, where), args...)
 	if err != nil {
@@ -1762,7 +1766,7 @@ func (db *DB) postsWithoutLimit(where string, args ...any) ([]Post, error) {
 select posts.id, posts.user_id, users.username, posts.word, posts.image_url, posts.image_focus_x, posts.image_focus_y, posts.created_at,
        coalesce((select max(owner_posts.created_at) < datetime('now', '-1 year') from posts owner_posts where owner_posts.user_id = users.id), 0)
 from posts join users on users.id = posts.user_id
-%s
+%s and `+activeUserFilter+`
 order by posts.created_at desc, posts.id desc`, where), args...)
 	if err != nil {
 		return nil, err
