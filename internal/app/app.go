@@ -81,7 +81,7 @@ func New(cfg Config, db *store.DB) http.Handler {
 	mux.HandleFunc("/.well-known/webfinger", app.webfinger)
 	mux.HandleFunc("/ap/users/", app.actor)
 	mux.HandleFunc("/manifest.webmanifest", app.manifest)
-	return app.withRequestLogging(securityHeaders(mux))
+	return app.withRequestLogging(securityHeaders(limitBody(mux)))
 }
 
 func NewAppForJobs(cfg Config, db *store.DB) *App {

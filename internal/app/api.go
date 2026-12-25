@@ -86,7 +86,6 @@ func (a *App) apiCreateWord(w http.ResponseWriter, r *http.Request) {
 		}
 		raw = payload.Word
 	} else {
-		r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes+2<<20)
 		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
 			if err := r.ParseMultipartForm(maxUploadBytes + 2<<20); err != nil {
 				http.Error(w, "invalid form", http.StatusBadRequest)

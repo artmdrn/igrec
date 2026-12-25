@@ -13,6 +13,7 @@ import (
 type rateLimiter struct {
 	mu      sync.Mutex
 	buckets map[string]rateBucket
+	sweptAt time.Time
 }
 
 type rateBucket struct {
@@ -42,6 +43,26 @@ func (a *App) withRequestLogging(next http.Handler) http.Handler {
 			log.Printf("request method=%s path=%s status=%d duration_ms=%d remote=%s", r.Method, r.URL.Path, rec.status, time.Since(started).Milliseconds(), r.RemoteAddr)
 		}()
 		next.ServeHTTP(rec, r)
+	})
+}
+
+// limitBody bounds what a handler can read. It runs first because checking the
+// CSRF token already parses the whole form, whoever sent it.
+func limitBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		limit := int64(1 << 20)
+		switch {
+		case r.URL.Path == "/write", strings.HasPrefix(r.URL.Path, "/api/"):
+			limit = maxUploadBytes + 2<<20
+		case r.URL.Path == "/inbound/email": // images arrive base64-encoded
+			limit = 2 * maxUploadBytes
+		}
+		if r.ContentLength > limit {
+			http.Error(w, "request is too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
+		next.ServeHTTP(w, r)
 	})
 }
 
@@ -103,10 +124,15 @@ func (l *rateLimiter) allow(key string, limit int, window time.Duration) bool {
 	if limit <= 0 || window <= 0 {
 		return true
 	}
+	// Keys can contain what a client sent, such as an email address.
+	if len(key) > 128 {
+		key = hashToken(key)
+	}
 	now := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if len(l.buckets) > 10000 {
+	if now.Sub(l.sweptAt) > time.Minute {
+		l.sweptAt = now
 		for key, bucket := range l.buckets {
 			if !bucket.ResetAt.After(now) {
 				delete(l.buckets, key)

@@ -212,7 +212,6 @@ func (a *App) write(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "rate limited", http.StatusTooManyRequests)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, maxUploadBytes+2<<20)
 		value, err := word.Normalize(r.FormValue("word"))
 		if err != nil {
 			a.render(w, r, "write.html", a.withCSRF(w, r, a.writeData(user, map[string]any{"Error": err.Error(), "Word": r.FormValue("word")})))
