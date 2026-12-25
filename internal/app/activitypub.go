@@ -17,6 +17,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -47,7 +48,17 @@ type remoteActor struct {
 	Endpoints     struct {
 		SharedInbox string `json:"sharedInbox"`
 	} `json:"endpoints"`
+	PublicKey struct {
+		ID    string `json:"id"`
+		Owner string `json:"owner"`
+		PEM   string `json:"publicKeyPem"`
+	} `json:"publicKey"`
 }
+
+var (
+	errRemoteActorGone        = errors.New("remote actor is gone")
+	errRemoteActorUnavailable = errors.New("remote actor is unavailable")
+)
 
 type webFingerDocument struct {
 	Links []struct {
@@ -156,42 +167,93 @@ func (a *App) activityPubInbox(w http.ResponseWriter, r *http.Request, user stor
 		http.Error(w, "rate limited", http.StatusTooManyRequests)
 		return
 	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	if err != nil {
+		http.Error(w, "activity is too large", http.StatusRequestEntityTooLarge)
+		return
+	}
 	var activity activityPubActivity
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&activity); err != nil {
+	if err := json.Unmarshal(body, &activity); err != nil {
 		http.Error(w, "invalid activity", http.StatusBadRequest)
 		return
 	}
 	switch activity.Type {
-	case "Follow":
-		a.acceptActivityPubFollow(w, r, user, activity)
-	case "Undo":
-		a.undoActivityPubFollow(w, user, activity)
-	case "Move":
-		a.moveActivityPubFollower(w, r, user, activity)
-	case "Accept", "Reject":
-		w.WriteHeader(http.StatusAccepted)
+	case "Follow", "Undo", "Move":
+		signer, err := a.activityPubSigner(r, activity.Actor, body)
+		if err != nil {
+			log.Printf("activitypub %s refused user=%s actor=%q err=%v", activity.Type, user.Username, activity.Actor, err)
+			if errors.Is(err, errRemoteActorUnavailable) {
+				http.Error(w, "remote actor unavailable", http.StatusBadGateway)
+				return
+			}
+			http.Error(w, "signature could not be verified", http.StatusUnauthorized)
+			return
+		}
+		switch activity.Type {
+		case "Follow":
+			a.acceptActivityPubFollow(w, user, activity, signer)
+		case "Undo":
+			a.undoActivityPubFollow(w, user, activity)
+		case "Move":
+			a.moveActivityPubFollower(w, r, user, activity)
+		}
+	case "Delete":
+		a.deleteActivityPubFollower(w, r, user, activity, body)
 	default:
 		w.WriteHeader(http.StatusAccepted)
 	}
 }
 
-func (a *App) acceptActivityPubFollow(w http.ResponseWriter, r *http.Request, user store.User, activity activityPubActivity) {
-	if activity.Actor == "" || !sameActivityPubObject(activity.Object, activitypubActorID(a.cfg.BaseURL, user.Username)) {
-		http.Error(w, "unsupported follow", http.StatusBadRequest)
+// activityPubSigner returns the actor of an activity after checking that the
+// actor signed the request. The key is fetched every time, so a rotated key
+// works at once.
+func (a *App) activityPubSigner(r *http.Request, actorID string, body []byte) (remoteActor, error) {
+	signature, err := parseActivityPubSignature(r, a.cfg.BaseURL, body)
+	if err != nil {
+		return remoteActor{}, err
+	}
+	actor, err := a.fetchRemoteActor(r.Context(), actorID)
+	if errors.Is(err, errRemoteActorGone) {
+		return remoteActor{}, err
+	}
+	if err != nil {
+		return remoteActor{}, fmt.Errorf("%w: %w", errRemoteActorUnavailable, err)
+	}
+	return actor, signature.verify(actorID, actor)
+}
+
+// deleteActivityPubFollower forgets a follower whose account was deleted.
+// Servers announce every deleted account to everyone they know, and the key is
+// usually gone by then, so the answer is always 202: an error would only make
+// them try again.
+func (a *App) deleteActivityPubFollower(w http.ResponseWriter, r *http.Request, user store.User, activity activityPubActivity, body []byte) {
+	w.WriteHeader(http.StatusAccepted)
+	if !sameActivityPubObject(activity.Object, activity.Actor) {
 		return
 	}
-	remote, err := a.fetchRemoteActor(r.Context(), activity.Actor)
-	if err != nil {
-		http.Error(w, "remote actor unavailable", http.StatusBadGateway)
+	followers, err := a.db.ActivityPubFollowers(user.ID)
+	if err != nil || !slices.ContainsFunc(followers, func(follower store.ActivityPubFollower) bool {
+		return follower.Actor == activity.Actor
+	}) {
+		return
+	}
+	if _, err := a.activityPubSigner(r, activity.Actor, body); err != nil && !errors.Is(err, errRemoteActorGone) {
+		log.Printf("activitypub Delete ignored user=%s actor=%q err=%v", user.Username, activity.Actor, err)
+		return
+	}
+	if err := a.db.DeleteActivityPubFollower(user.ID, activity.Actor); err != nil {
+		log.Printf("activitypub delete follower failed user=%s actor=%q err=%v", user.Username, activity.Actor, err)
+	}
+}
+
+func (a *App) acceptActivityPubFollow(w http.ResponseWriter, user store.User, activity activityPubActivity, remote remoteActor) {
+	if !sameActivityPubObject(activity.Object, activitypubActorID(a.cfg.BaseURL, user.Username)) {
+		http.Error(w, "unsupported follow", http.StatusBadRequest)
 		return
 	}
 	inbox := remote.Endpoints.SharedInbox
 	if inbox == "" {
 		inbox = remote.Inbox
-	}
-	if remote.ID != "" && remote.ID != activity.Actor {
-		http.Error(w, "actor mismatch", http.StatusBadRequest)
-		return
 	}
 	if inbox == "" {
 		http.Error(w, "remote inbox unavailable", http.StatusBadRequest)
@@ -217,19 +279,17 @@ func (a *App) acceptActivityPubFollow(w http.ResponseWriter, r *http.Request, us
 	w.WriteHeader(http.StatusAccepted)
 }
 
+// undoActivityPubFollow only ever removes the follower who signed the request.
 func (a *App) undoActivityPubFollow(w http.ResponseWriter, user store.User, activity activityPubActivity) {
-	actor := activity.Actor
-	if nested, ok := activity.Object.(map[string]any); ok {
-		if nestedType, _ := nested["type"].(string); nestedType == "Follow" {
-			if nestedActor, _ := nested["actor"].(string); nestedActor != "" {
-				actor = nestedActor
-			}
+	w.WriteHeader(http.StatusAccepted)
+	if undone, ok := activity.Object.(map[string]any); ok {
+		if undone["type"] != "Follow" || (undone["actor"] != nil && activityPubObjectID(undone["actor"]) != activity.Actor) {
+			return
 		}
 	}
-	if actor != "" {
-		_ = a.db.DeleteActivityPubFollower(user.ID, actor)
+	if err := a.db.DeleteActivityPubFollower(user.ID, activity.Actor); err != nil {
+		log.Printf("activitypub undo follow failed user=%s actor=%q err=%v", user.Username, activity.Actor, err)
 	}
-	w.WriteHeader(http.StatusAccepted)
 }
 
 func (a *App) moveActivityPubFollower(w http.ResponseWriter, r *http.Request, user store.User, activity activityPubActivity) {
@@ -530,6 +590,13 @@ func (a *App) fetchRemoteActor(ctx context.Context, actorURL string) (remoteActo
 		return remoteActor{}, err
 	}
 	defer resp.Body.Close()
+	// A redirect to another host must not speak for this one.
+	if resp.Request != nil && resp.Request.URL.Host != req.URL.Host {
+		return remoteActor{}, errors.New("remote actor redirects to another host")
+	}
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		return remoteActor{}, fmt.Errorf("%w: status %d", errRemoteActorGone, resp.StatusCode)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return remoteActor{}, fmt.Errorf("remote actor status %d", resp.StatusCode)
 	}

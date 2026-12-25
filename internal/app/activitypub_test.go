@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -343,32 +344,23 @@ func TestActivityPubInboxMoveUpdatesFollower(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldActor := "https://old.example/users/member"
-	newActor := "https://new.example/users/member"
-	if err := a.db.UpsertActivityPubFollower(user.ID, oldActor, "https://old.example/inbox"); err != nil {
+	old := newRemoteActor(t, "https://old.example/users/member")
+	moved := newRemoteActor(t, "https://new.example/users/member")
+	moved.document["alsoKnownAs"] = []string{old.id}
+	a.outbound = remoteActors(old, moved)
+	if err := a.db.UpsertActivityPubFollower(user.ID, old.id, "https://old.example/inbox"); err != nil {
 		t.Fatal(err)
 	}
 
-	a.outbound = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.String() != newActor {
-			t.Fatalf("expected target actor fetch %q, got %q", newActor, req.URL.String())
-		}
-		body := `{"id":"` + newActor + `","type":"Person","inbox":"https://new.example/inbox","alsoKnownAs":["` + oldActor + `"]}`
-		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
-	})}
-
-	body := `{"type":"Move","actor":"` + oldActor + `","object":"` + oldActor + `","target":"` + newActor + `"}`
-	req := httptest.NewRequest(http.MethodPost, "/ap/users/member/inbox", strings.NewReader(body))
-	w := httptest.NewRecorder()
-	a.actor(w, req)
-	if w.Code != http.StatusAccepted {
+	move := `{"type":"Move","actor":"` + old.id + `","object":"` + old.id + `","target":"` + moved.id + `"}`
+	if w := postInbox(a, old.sign(t, move)); w.Code != http.StatusAccepted {
 		t.Fatalf("expected status %d, got %d: %s", http.StatusAccepted, w.Code, w.Body.String())
 	}
 	followers, err := a.db.ActivityPubFollowers(user.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(followers) != 1 || followers[0].Actor != newActor || followers[0].Inbox != "https://new.example/inbox" {
+	if len(followers) != 1 || followers[0].Actor != moved.id || followers[0].Inbox != "https://new.example/inbox" {
 		t.Fatalf("expected moved follower, got %#v", followers)
 	}
 }
@@ -379,30 +371,19 @@ func TestActivityPubInboxMoveRequiresAlias(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldActor := "https://old.example/users/member"
-	newActor := "https://new.example/users/member"
-	if err := a.db.UpsertActivityPubFollower(user.ID, oldActor, "https://old.example/inbox"); err != nil {
+	old := newRemoteActor(t, "https://old.example/users/member")
+	moved := newRemoteActor(t, "https://new.example/users/member")
+	a.outbound = remoteActors(old, moved)
+	if err := a.db.UpsertActivityPubFollower(user.ID, old.id, "https://old.example/inbox"); err != nil {
 		t.Fatal(err)
 	}
 
-	a.outbound = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-		body := `{"id":"` + newActor + `","type":"Person","inbox":"https://new.example/inbox"}`
-		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
-	})}
-
-	body := `{"type":"Move","actor":"` + oldActor + `","object":"` + oldActor + `","target":"` + newActor + `"}`
-	req := httptest.NewRequest(http.MethodPost, "/ap/users/member/inbox", strings.NewReader(body))
-	w := httptest.NewRecorder()
-	a.actor(w, req)
-	if w.Code != http.StatusBadRequest {
+	move := `{"type":"Move","actor":"` + old.id + `","object":"` + old.id + `","target":"` + moved.id + `"}`
+	if w := postInbox(a, old.sign(t, move)); w.Code != http.StatusBadRequest {
 		t.Fatalf("expected status %d, got %d", http.StatusBadRequest, w.Code)
 	}
-	followers, err := a.db.ActivityPubFollowers(user.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(followers) != 1 || followers[0].Actor != oldActor || followers[0].Inbox != "https://old.example/inbox" {
-		t.Fatalf("expected original follower unchanged, got %#v", followers)
+	if got := followerActors(t, a, user.ID); !slices.Equal(got, []string{old.id}) {
+		t.Fatalf("expected original follower unchanged, got %v", got)
 	}
 }
 
