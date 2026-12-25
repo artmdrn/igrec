@@ -47,5 +47,8 @@
       </section>
     {{end}}
   </section>
+  {{if .MoreHref}}
+    <a class="pager" href="{{.MoreHref}}">older</a>
+  {{end}}
 </main>
 {{template "foot" .}}

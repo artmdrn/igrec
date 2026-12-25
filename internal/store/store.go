@@ -1744,6 +1744,19 @@ func (db *DB) PostsByUser(username string, limit int) ([]Post, error) {
 	return db.posts(`where users.username = ?`, limit, username)
 }
 
+// PostsByUserBefore returns one page of a user's words. period limits them to a
+// UTC year, month or day (2006, 2006/01, 2006/01/02), beforeID to older ones.
+func (db *DB) PostsByUserBefore(username, period string, beforeID int64, limit int) ([]Post, error) {
+	return db.posts(
+		`where users.username = ? and strftime('%Y/%m/%d', posts.created_at) like ? || '%' and (? = 0 or posts.id < ?)`,
+		limit, username, period, beforeID, beforeID)
+}
+
+// PostMonths returns the UTC months (2006/01) with words, newest first.
+func (db *DB) PostMonths(userID int64) ([]string, error) {
+	return db.stringColumn(`select distinct strftime('%Y/%m', created_at) from posts where user_id = ? order by 1 desc`, userID)
+}
+
 func (db *DB) AllPostsByUser(username string) ([]Post, error) {
 	return db.postsWithoutLimit(`where users.username = ?`, username)
 }
@@ -1761,21 +1774,25 @@ func (db *DB) PostsOnThisDay(userID int64, now time.Time) ([]Post, error) {
 // PostDays returns the user's distinct posting days as UTC dates
 // (YYYY-MM-DD), newest first, up to limit.
 func (db *DB) PostDays(userID int64, limit int) ([]string, error) {
-	rows, err := db.Query(`select distinct date(created_at) from posts where user_id = ? order by 1 desc limit ?`, userID, limit)
+	return db.stringColumn(`select distinct date(created_at) from posts where user_id = ? order by 1 desc limit ?`, userID, limit)
+}
+
+func (db *DB) stringColumn(query string, args ...any) ([]string, error) {
+	rows, err := db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var days []string
+	var values []string
 	for rows.Next() {
-		var day string
-		if err := rows.Scan(&day); err != nil {
+		var value string
+		if err := rows.Scan(&value); err != nil {
 			return nil, err
 		}
-		days = append(days, day)
+		values = append(values, value)
 	}
-	return days, rows.Err()
+	return values, rows.Err()
 }
 
 func (db *DB) count(query string, args ...any) (int, error) {

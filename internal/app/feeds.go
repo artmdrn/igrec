@@ -2,7 +2,6 @@ package app
 
 import (
 	"errors"
-	"fmt"
 	"html/template"
 	"math"
 	"net/http"
@@ -30,11 +29,8 @@ type postView struct {
 }
 
 type archiveMonth struct {
-	Year  string
-	Month string
 	Href  string
 	Label string
-	Count int
 }
 
 func (a *App) route(w http.ResponseWriter, r *http.Request) {
@@ -98,16 +94,10 @@ func (a *App) profile(w http.ResponseWriter, r *http.Request) {
 		a.badge(w, r, user)
 		return
 	}
-	posts, err := a.db.PostsByUser(user.Username, 100)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	months := archiveMonths(user.Username, posts)
-	title := ""
+	period := ""
 	if len(parts) > 1 && isArchiveYear(parts[1]) {
 		var ok bool
-		posts, title, ok = filterArchivePosts(posts, parts)
+		period, ok = archivePeriod(parts[1:])
 		if !ok {
 			http.NotFound(w, r)
 			return
@@ -151,8 +141,27 @@ func (a *App) profile(w http.ResponseWriter, r *http.Request) {
 		a.render(w, r, "post.html", data)
 		return
 	}
+	const pageSize = 100
+	posts, err := a.db.PostsByUserBefore(user.Username, period, parseIntQuery(r, "before"), pageSize+1)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	months, err := a.archiveMonths(user)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	path := "/@" + url.PathEscape(user.Username)
+	if period != "" {
+		path += "/" + period
+	}
 	quiet := postsQuiet(posts)
-	data := map[string]any{"User": user, "Posts": a.styledPostViews(posts, user.TimestampPreference), "Months": months, "Title": title, "Quiet": quiet}
+	data := feedData(a.styledPostViews(posts, user.TimestampPreference), pageSize, "", path)
+	data["User"] = user
+	data["Months"] = months
+	data["Title"] = strings.ReplaceAll(period, "/", ".")
+	data["Quiet"] = quiet
 	if !quiet {
 		data["BadgeURL"] = badgeURL(a.cfg.BaseURL, user)
 		if relMeLinks, err := a.db.RelMeLinksByUser(user.ID); err == nil && len(relMeLinks) > 0 {
@@ -384,81 +393,39 @@ func maxInt(a, b int) int {
 	return b
 }
 
-func archiveMonths(username string, posts []store.Post) []archiveMonth {
-	seen := make(map[string]int)
-	order := make([]string, 0)
-	for _, post := range posts {
-		key := post.CreatedAt.Format("2006/01")
-		if seen[key] == 0 {
-			order = append(order, key)
-		}
-		seen[key]++
+func (a *App) archiveMonths(user store.User) ([]archiveMonth, error) {
+	posted, err := a.db.PostMonths(user.ID)
+	if err != nil {
+		return nil, err
 	}
-
-	months := make([]archiveMonth, 0, len(order))
-	for _, key := range order {
-		parts := strings.Split(key, "/")
+	months := make([]archiveMonth, 0, len(posted))
+	for _, month := range posted {
 		months = append(months, archiveMonth{
-			Year:  parts[0],
-			Month: parts[1],
-			Href:  "/@" + url.PathEscape(username) + "/" + parts[0] + "/" + parts[1],
-			Label: parts[0] + "." + parts[1],
-			Count: seen[key],
+			Href:  "/@" + url.PathEscape(user.Username) + "/" + month,
+			Label: strings.ReplaceAll(month, "/", "."),
 		})
 	}
-	return months
+	return months, nil
 }
 
-func filterArchivePosts(posts []store.Post, parts []string) ([]store.Post, string, bool) {
-	if len(parts) > 4 {
-		return nil, "", false
+// archivePeriod reads YYYY, YYYY/MM or YYYY/MM/DD.
+func archivePeriod(parts []string) (string, bool) {
+	if len(parts) > 3 || !isArchiveYear(parts[0]) {
+		return "", false
 	}
-	year, err := parseArchivePart(parts[1], 1, 9999)
-	if err != nil || len(parts[1]) != 4 {
-		return nil, "", false
-	}
-	month := 0
-	day := 0
-	if len(parts) > 2 {
-		month, err = parseArchivePart(parts[2], 1, 12)
-		if err != nil || len(parts[2]) != 2 {
-			return nil, "", false
+	for i, highest := range []int{12, 31} {
+		if len(parts) > i+1 {
+			if _, err := parseArchivePart(parts[i+1], 1, highest); err != nil || len(parts[i+1]) != 2 {
+				return "", false
+			}
 		}
 	}
-	if len(parts) > 3 {
-		day, err = parseArchivePart(parts[3], 1, 31)
-		if err != nil || len(parts[3]) != 2 {
-			return nil, "", false
-		}
-	}
-
-	var filtered []store.Post
-	for _, post := range posts {
-		if post.CreatedAt.Year() != year {
-			continue
-		}
-		if month != 0 && int(post.CreatedAt.Month()) != month {
-			continue
-		}
-		if day != 0 && post.CreatedAt.Day() != day {
-			continue
-		}
-		filtered = append(filtered, post)
-	}
-
-	title := parts[1]
-	if month != 0 {
-		title += "." + parts[2]
-	}
-	if day != 0 {
-		title += "." + parts[3]
-	}
-	return filtered, title, true
+	return strings.Join(parts, "/"), true
 }
 
 func parseArchivePart(value string, min, max int) (int, error) {
-	var parsed int
-	if _, err := fmt.Sscanf(value, "%d", &parsed); err != nil {
+	parsed, err := strconv.Atoi(value)
+	if err != nil {
 		return 0, err
 	}
 	if parsed < min || parsed > max {
