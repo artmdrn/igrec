@@ -127,7 +127,9 @@ Done when:
 
 ## Suggested Next Task
 
-Implement Phase 1 magic-link auth and invite-only registration. This removes the `demo` user placeholder and makes the deployed app usable by real people.
+Finish Phase 7: rotate every key that appeared in chat with
+`deploy/KEY_ROTATION.md`. Then switch production to v2 with
+`deploy/V2_SWITCHOVER.md`.
 
 ## v2 Ideas
 

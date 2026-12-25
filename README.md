@@ -78,14 +78,14 @@ APPLE_WWDR_CERT_PATH=
 
 The server uses `openssl smime` to sign `manifest.json`, so `openssl` must be available on the host. Android Wallet needs Google Wallet issuer setup; until then, the installable PWA is the Android pocket card.
 
-## Implemented foundation
+## What it does
 
 - Health check at `/healthz`
 - Public archive API at `/api/@username/words`
 - Public firehose at `/`
 - User archive at `/@username`
 - Write form at `/write`
-- Settings shell at `/settings`
+- Settings at `/settings`
 - Invite-only user registration at `/join`
 - Magic-link login at `/login`
 - Passkey registration from `/settings`
@@ -95,18 +95,13 @@ The server uses `openssl smime` to sign `manifest.json`, so `openssl` must be av
 - Daily email opt-in in settings
 - Daily email nudge command and production timer
 - SQLite schema for users, invites, sessions, login tokens, posts, follows
-- ActivityPub actor, WebFinger, and outbox JSON
+- Login and linked identities through IndieAuth and Mastodon OAuth
+- ActivityPub actor, WebFinger, outbox, inbox with verified signatures, and signed delivery to followers
+- Web Push for the daily prompt and new local followers
+- Account migration and deletion in settings
 - Resend plain-text email helper
-- Cloudflare Email Worker skeleton for inbound posting
+- Cloudflare Email Worker for inbound posting (`cloudflare/email-worker.js`; paste changes into the Cloudflare dashboard, a deploy does not update it)
 - Minimal Docker setup
-
-## Still needed before production
-
-- IndieAuth and Mastodon OAuth
-- Configure operator accounts with `OPERATOR_EMAILS`
-- Signed ActivityPub delivery to follower inboxes
-- Web Push delivery for daily prompt and local follow events
-- Settings migration and delete flows
 
 ## Image uploads
 
@@ -169,9 +164,9 @@ Deployments are manual during beta. Run the Deploy workflow from GitHub Actions 
 
 The deploy workflow uploads the source, builds and tests on Oracle,
 installs the Cloudflare origin certificate for nginx HTTPS,
-keeps the previous binary as `/opt/igrec/bin/igrec.previous`, restarts
+keeps the previous source and binary, restarts
 `igrec.service`, smoke-tests nginx locally over HTTP and HTTPS with
 `Host: igrec.net`, and
-restores the previous binary automatically if restart or smoke checks fail.
+restores both automatically if restart or smoke checks fail.
 
 For stricter control, configure the `production` GitHub Environment to require your approval before jobs can access deployment secrets.

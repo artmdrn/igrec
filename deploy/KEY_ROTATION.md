@@ -68,8 +68,31 @@ Then verify the paths that depend on rotated secrets:
 - Magic-link email sends through Resend.
 - Daily nudge email sends from `_@igrec.net`.
 - A reply routed through the Cloudflare Worker reaches `/inbound/email`.
-- Existing sessions are expected to become invalid if `APP_SECRET` changes;
-  login again with a fresh magic link or passkey.
+
+## What a new secret changes
+
+A new `APP_SECRET` makes the signed reply addresses in daily mail already sent
+stop working. The next daily mail carries new ones. Unsubscribe links keep
+working, because they are stored in the database.
+
+New VAPID keys end push notifications until each user opens `/settings` in the
+browser that receives them. The page then renews the subscription.
+
+Neither signs anyone out: sessions are random tokens stored in the database. If
+somebody may have had access to the host or to accounts, sign everyone out too:
+
+```sh
+ssh ubuntu@79.72.31.189 'sudo -u igrec python3 -' <<'PY'
+import sqlite3
+db = sqlite3.connect("/opt/igrec/data/igrec.db", timeout=10)
+with db:
+    for table in ("sessions", "login_tokens", "email_change_tokens"):
+        print(table, db.execute(f"delete from {table}").rowcount)
+PY
+```
+
+API tokens stay valid. Users revoke their own in `/settings`; to revoke all of
+them, add `"api_tokens"` to the list above.
 
 ## Completion
 
