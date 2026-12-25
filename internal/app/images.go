@@ -16,11 +16,19 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"igrec.net/igrec/internal/store"
 )
 
 const maxUploadBytes = 8 << 20
+
+// maxImagePixels bounds the memory for decoding. A file of a few kilobytes can
+// claim any size. The largest common phone photo has 24 megapixels.
+const maxImagePixels = 40_000_000
+
+// decodeUpload keeps several large uploads from being decoded at once.
+var decodeUpload sync.Mutex
 
 func (a *App) saveUploadedImage(file io.Reader, header *multipart.FileHeader) (string, error) {
 	if header.Size > maxUploadBytes {
@@ -41,18 +49,23 @@ func (a *App) storeImageBytes(raw []byte) (string, error) {
 	if contentType != "image/jpeg" && contentType != "image/png" {
 		return "", errors.New("only JPEG and PNG are supported")
 	}
-	img, _, err := image.Decode(bytes.NewReader(raw))
+	size, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return "", errors.New("invalid image file")
+	}
+	if size.Width < 24 || size.Height < 24 {
+		return "", errors.New("image is too small")
+	}
+	if int64(size.Width)*int64(size.Height) > maxImagePixels {
+		return "", errors.New("image must be 40 megapixels or smaller")
+	}
+	img, err := decodeWithin(raw, 1440)
 	if err != nil {
 		return "", errors.New("invalid image file")
 	}
 	if contentType == "image/jpeg" {
 		img = applyJPEGOrientation(img, raw)
 	}
-	bounds := img.Bounds()
-	if bounds.Dx() < 24 || bounds.Dy() < 24 {
-		return "", errors.New("image is too small")
-	}
-	img = downscaleWithin(img, 1440)
 	token, _, err := newToken()
 	if err != nil {
 		return "", errors.New("could not store image")
@@ -72,6 +85,16 @@ func (a *App) storeImageBytes(raw []byte) (string, error) {
 	}
 	url := "/uploads/" + filename
 	return url, nil
+}
+
+func decodeWithin(raw []byte, maxEdge int) (image.Image, error) {
+	decodeUpload.Lock()
+	defer decodeUpload.Unlock()
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	return downscaleWithin(img, maxEdge), nil
 }
 
 func cropSquareAroundFocus(img image.Image, focusX, focusY float64) image.Image {
