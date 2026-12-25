@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -66,6 +68,13 @@ func main() {
 			if err := sendDailyPrompts(cfg, db); err != nil {
 				log.Fatal(err)
 			}
+			return
+		case "create-invite":
+			link, err := createInvite(cfg, db)
+			if err != nil {
+				log.Fatal(err)
+			}
+			fmt.Println(link)
 			return
 		case "daily-email-status":
 			if err := printDailyEmailStatus(db); err != nil {
@@ -129,6 +138,19 @@ func main() {
 			log.Printf("shutdown error: %v", err)
 		}
 	}
+}
+
+// createInvite makes a join link without needing an account, for the first
+// person on a new instance.
+func createInvite(cfg app.Config, db *store.DB) (string, error) {
+	code, err := app.NewInviteCode()
+	if err != nil {
+		return "", err
+	}
+	if err := db.CreateInvite(code); err != nil {
+		return "", err
+	}
+	return strings.TrimRight(cfg.BaseURL, "/") + "/join?invite=" + url.QueryEscape(code), nil
 }
 
 // sendDailyPrompts sends mail and pushes independently of each other.

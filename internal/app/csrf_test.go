@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -877,5 +878,51 @@ func TestJoinKeepsTheInviteWhenTheNameIsTaken(t *testing.T) {
 	}
 	if invite, err := a.db.InviteByCode("invite"); err != nil || !invite.UsedAt.Valid || invite.UsedBy.Int64 != bob.ID {
 		t.Fatalf("invite %+v, err=%v", invite, err)
+	}
+}
+
+func TestJoinWithOperatorEmailNeedsItsMailbox(t *testing.T) {
+	a := testApp(t)
+	a.cfg.ResendAPIKey = "test-key"
+	a.operatorEmails["owner@example.com"] = struct{}{}
+	var mailed string
+	status := http.StatusOK
+	a.outbound = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(req.Body)
+		mailed = string(body)
+		return textResponse(status, "{}", nil), err
+	})}
+	for _, code := range []string{"first", "second", "third"} {
+		if err := a.db.CreateInvite(code); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	w := postJoin(t, a, "first", "owner", "Owner@example.com")
+	if cookieByName(w.Result(), sessionCookie) != nil {
+		t.Fatal("an unproven operator address got a session")
+	}
+	if !strings.Contains(w.Body.String(), "check email to log in") || !strings.Contains(mailed, `"owner@example.com"`) {
+		t.Fatalf("no login link sent: page %q, mail %q", w.Body.String(), mailed)
+	}
+	token := regexp.MustCompile(`/auth/magic\?token=([^\\&]+)`).FindStringSubmatch(mailed)
+	if token == nil {
+		t.Fatalf("no link in %q", mailed)
+	}
+	wMagic := httptest.NewRecorder()
+	a.magic(wMagic, httptest.NewRequest(http.MethodGet, "/auth/magic?token="+token[1], nil))
+	if cookieByName(wMagic.Result(), sessionCookie) == nil {
+		t.Fatal("the mailed link did not log the operator in")
+	}
+
+	if w := postJoin(t, a, "second", "member", "member@example.com"); cookieByName(w.Result(), sessionCookie) == nil {
+		t.Fatal("other people should still start right away")
+	}
+
+	a.operatorEmails["second@example.com"] = struct{}{}
+	status = http.StatusBadGateway
+	w = postJoin(t, a, "third", "second", "second@example.com")
+	if cookieByName(w.Result(), sessionCookie) != nil || !strings.Contains(w.Body.String(), "your account is ready") {
+		t.Fatalf("expected a hint to log in later, got %q", w.Body.String())
 	}
 }

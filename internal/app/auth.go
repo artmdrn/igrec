@@ -73,6 +73,17 @@ func (a *App) join(w http.ResponseWriter, r *http.Request) {
 		if cc, err := a.db.UserByUsername("cc00ffee"); err == nil {
 			_ = a.db.CreateUserFollow(user.ID, cc.ID)
 		}
+		// An operator address gives power over the instance, so whoever joins
+		// with one has to show that they receive its mail. Without a mail key,
+		// which production does not start without, there is no way to ask.
+		if a.isOperatorEmail(user.Email) && a.cfg.ResendAPIKey != "" {
+			if err := a.sendLoginLink(user, "/write"); err != nil {
+				a.renderLogin(w, r, map[string]any{"Error": "your account is ready, but the login link could not be sent: " + err.Error(), "Email": email})
+				return
+			}
+			a.render(w, r, "login_sent.html", map[string]any{"Notice": "your account is ready. check email to log in"})
+			return
+		}
 		if err := a.startSession(w, user.ID); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -111,19 +122,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 			a.renderLogin(w, r, map[string]any{"Error": "no account uses that email yet", "Email": email, "Next": next})
 			return
 		}
-		token, tokenHash, err := newToken()
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		if err := a.db.CreateLoginToken(tokenHash, user.ID, time.Now().Add(20*time.Minute)); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		link := strings.TrimRight(a.cfg.BaseURL, "/") + "/auth/magic?token=" + url.QueryEscape(token) + "&next=" + url.QueryEscape(next)
-		body := "sign in to igrec:\n\n" + link + "\n\nthis link expires in 20 minutes.\n"
-		err = (emailpkg.Resend{APIKey: a.cfg.ResendAPIKey, From: a.cfg.LoginEmailFrom}).SendPlain(user.Email, "igrec sign in", body)
-		if err != nil {
+		if err := a.sendLoginLink(user, next); err != nil {
 			a.renderLogin(w, r, map[string]any{"Error": err.Error(), "Email": email, "Next": next})
 			return
 		}
@@ -131,6 +130,28 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func (a *App) sendLoginLink(user store.User, next string) error {
+	token, tokenHash, err := newToken()
+	if err != nil {
+		return err
+	}
+	if err := a.db.CreateLoginToken(tokenHash, user.ID, time.Now().Add(20*time.Minute)); err != nil {
+		return err
+	}
+	link := strings.TrimRight(a.cfg.BaseURL, "/") + "/auth/magic?token=" + url.QueryEscape(token) + "&next=" + url.QueryEscape(next)
+	body := "sign in to igrec:\n\n" + link + "\n\nthis link expires in 20 minutes.\n"
+	return a.sendMail(user.Email, "igrec sign in", body)
+}
+
+func (a *App) sendMail(to, subject, body string) error {
+	return emailpkg.Resend{APIKey: a.cfg.ResendAPIKey, From: a.cfg.LoginEmailFrom, Client: a.outbound}.SendPlain(to, subject, body)
+}
+
+func (a *App) isOperatorEmail(email string) bool {
+	_, ok := a.operatorEmails[strings.ToLower(email)]
+	return ok
 }
 
 func (a *App) magic(w http.ResponseWriter, r *http.Request) {
@@ -280,7 +301,8 @@ func newToken() (string, string, error) {
 	return token, hashToken(token), nil
 }
 
-func newInviteCode() (string, error) {
+// NewInviteCode returns a code for a /join link.
+func NewInviteCode() (string, error) {
 	token, _, err := newToken()
 	if err != nil {
 		return "", err

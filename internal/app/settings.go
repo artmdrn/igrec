@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"igrec.net/igrec/internal/activitypub"
-	emailpkg "igrec.net/igrec/internal/email"
 	"igrec.net/igrec/internal/store"
 )
 
@@ -111,7 +110,7 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 				a.render(w, r, "settings.html", a.withCSRF(w, r, a.settingsData(user, map[string]any{"Error": "all invites are already made"})))
 				return
 			}
-			code, err := newInviteCode()
+			code, err := NewInviteCode()
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
@@ -152,7 +151,7 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 		emailNotice := ""
 		email := strings.ToLower(strings.TrimSpace(r.FormValue("email")))
 		if email != "" && !strings.EqualFold(email, user.Email) {
-			if _, err := mail.ParseAddress(email); err != nil {
+			if address, err := mail.ParseAddress(email); err != nil || address.Address != email {
 				a.render(w, r, "settings.html", a.withCSRF(w, r, a.settingsData(user, map[string]any{"Error": "email is not valid"})))
 				return
 			}
@@ -167,7 +166,7 @@ func (a *App) settings(w http.ResponseWriter, r *http.Request) {
 			}
 			link := strings.TrimRight(a.cfg.BaseURL, "/") + "/auth/email?token=" + url.QueryEscape(token)
 			body := "confirm this email for igrec:\n\n" + link + "\n\nthis link expires in 30 minutes.\n"
-			err = (emailpkg.Resend{APIKey: a.cfg.ResendAPIKey, From: a.cfg.LoginEmailFrom}).SendPlain(email, "confirm igrec email", body)
+			err = a.sendMail(email, "confirm igrec email", body)
 			if err != nil {
 				a.render(w, r, "settings.html", a.withCSRF(w, r, a.settingsData(user, map[string]any{"Error": err.Error()})))
 				return
@@ -320,7 +319,7 @@ func (a *App) operatorInvites(w http.ResponseWriter, r *http.Request) {
 		a.requireLogin(w, r)
 		return
 	}
-	if _, ok := a.operatorEmails[strings.ToLower(user.Email)]; !ok {
+	if !a.isOperatorEmail(user.Email) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
@@ -406,7 +405,7 @@ func (a *App) operatorInvites(w http.ResponseWriter, r *http.Request) {
 		render(map[string]any{"Notice": "user unsuspended"})
 		return
 	}
-	code, err := newInviteCode()
+	code, err := NewInviteCode()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -470,7 +469,7 @@ func (a *App) settingsData(user store.User, extra map[string]any) map[string]any
 	if count, err := a.db.PushSubscriptionCountByUser(user.ID); err == nil {
 		data["PushSubscriptionCount"] = count
 	}
-	if _, ok := a.operatorEmails[strings.ToLower(user.Email)]; ok {
+	if a.isOperatorEmail(user.Email) {
 		data["IsOperator"] = true
 		data["UploadStorage"] = a.uploadStorageStats()
 		data["OperatorPulse"] = a.operatorPulse()

@@ -23,6 +23,14 @@ Open `http://localhost:8080`.
 
 Registration is invite-only. Operators can create invites at `/operator/invites` after logging in with an email listed in `OPERATOR_EMAILS`. The result is a `/join?invite=...` link.
 
+On a new instance nobody can log in yet. Print a first invite link with:
+
+```sh
+go run ./cmd/igrec create-invite
+```
+
+Someone who joins with an address from `OPERATOR_EMAILS` gets a login link by email instead of being logged in at once.
+
 Users sign in by magic link through `/login`; no passwords are stored. `/write` and `/settings` require a session.
 
 Email is an attachable contact method, not the root account. Logged-in users can add or change it from `/settings` by confirming a link. Transactional email uses `Y` as the sender name with sigil addresses intentionally: magic-link login comes from `!@igrec.net`, and daily nudges come from `_@igrec.net`. Daily mail carries a signed reply address, `_+<user id>.<signature>@igrec.net`, so a reply still maps to the right account if the sender address is rewritten. Mail to any other address is accepted only when it comes from the address on the account and Cloudflare reports an SPF pass for that address.

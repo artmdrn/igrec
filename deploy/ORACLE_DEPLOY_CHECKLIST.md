@@ -69,6 +69,14 @@ Deploy also installs and starts three timers. `systemctl list-timers
   announcement of an account move, every 10 minutes.
 - `igrec-backup.timer`: nightly database backup, see `deploy/BACKUPS.md`.
 
+To run one of the program's commands by hand, give it the service's
+environment. This prints an invite link:
+
+```sh
+sudo systemd-run --wait --pipe -p User=igrec -p WorkingDirectory=/opt/igrec/src \
+  -p EnvironmentFile=/opt/igrec/.env /opt/igrec/bin/igrec create-invite
+```
+
 ## 5) Email path checks
 
 - Magic-link sender uses `LOGIN_EMAIL_FROM` (`!@igrec.net` path).
