@@ -305,13 +305,18 @@ func (a *App) emailToken(user store.User) string {
 	return EmailToken(a.cfg, user)
 }
 
-func EmailToken(cfg Config, user store.User) string {
-	secret := cfg.AppSecret
-	if secret == "" {
-		secret = cfg.DatabaseURL
+// signingSecret falls back to the database URL only outside production, where
+// APP_SECRET is optional.
+func signingSecret(cfg Config) string {
+	if cfg.AppSecret != "" {
+		return cfg.AppSecret
 	}
+	return cfg.DatabaseURL
+}
+
+func EmailToken(cfg Config, user store.User) string {
 	payload := fmt.Sprintf("%d:%s", user.ID, strings.ToLower(user.Email))
-	mac := hmac.New(sha256.New, []byte(secret))
+	mac := hmac.New(sha256.New, []byte(signingSecret(cfg)))
 	_, _ = mac.Write([]byte(payload))
 	return base64.RawURLEncoding.EncodeToString([]byte(payload + ":" + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))))
 }
@@ -336,12 +341,8 @@ func (a *App) userFromEmailToken(token string) (store.User, error) {
 	if !strings.EqualFold(parts[1], user.Email) {
 		return store.User{}, errors.New("email token does not match user")
 	}
-	secret := a.cfg.AppSecret
-	if secret == "" {
-		secret = a.cfg.DatabaseURL
-	}
 	payload := fmt.Sprintf("%d:%s", user.ID, strings.ToLower(user.Email))
-	mac := hmac.New(sha256.New, []byte(secret))
+	mac := hmac.New(sha256.New, []byte(signingSecret(a.cfg)))
 	_, _ = mac.Write([]byte(payload))
 	expected := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 	if subtle.ConstantTimeCompare([]byte(expected), []byte(parts[2])) != 1 {

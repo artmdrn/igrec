@@ -12,16 +12,44 @@ export default {
       },
       body: JSON.stringify({
         from: message.from,
+        from_verified: senderVerified(raw, message.from),
         to: message.to,
         text: body,
         attachments
       })
     });
+    if (response.status === 400 || response.status === 404) {
+      message.setReject(`igrec: ${(await response.text()).trim()}`);
+      return;
+    }
     if (!response.ok) {
+      // Cloudflare answers a thrown error with a temporary failure, so the
+      // sending server tries again later.
       throw new Error(`igrec inbound returned ${response.status}: ${await response.text()}`);
     }
   }
 };
+
+// message.from is the SMTP envelope sender, which the sending server chooses
+// freely. Cloudflare accepts mail that passes SPF or any DKIM signature, so an
+// accepted message does not prove it. Trust it only when SPF passed for this
+// very address. Cloudflare prepends its results: only the first
+// Authentication-Results field is Cloudflare's, later ones came with the mail.
+function senderVerified(raw, from) {
+  const sender = from.trim().toLowerCase();
+  if (!/^[^\s"(),:;<>@\\]+@[a-z0-9.-]+$/.test(sender)) return false;
+  const header = headerBlock(raw.replace(/\r\n/g, "\n")).replace(/\n[ \t]+/g, " ");
+  const field = header.match(/^authentication-results:(.*)$/im);
+  if (!field) return false;
+  const [server, ...results] = field[1].split(";");
+  if (server.trim().split(/\s/)[0].toLowerCase() !== "mx.cloudflare.net") return false;
+  const spf = results.filter((result) => /^\s*spf=/i.test(result) && /\ssmtp\.mailfrom=/i.test(result));
+  return spf.length > 0 && spf.every((result) => {
+    const checked = result.match(/\ssmtp\.mailfrom="?([^\s"]+)/i);
+    return /^\s*spf=pass\s/i.test(result) && checked !== null &&
+      [sender, sender.split("@")[1]].includes(checked[1].toLowerCase());
+  });
+}
 
 function firstTextBody(raw) {
   const normalized = raw.replace(/\r\n/g, "\n");

@@ -107,15 +107,19 @@ func TestSendDailyEmailsSubjectReflectsWhetherUserPostedToday(t *testing.T) {
 	originalSend := sendPlainEmail
 	t.Cleanup(func() { sendPlainEmail = originalSend })
 	subjects := map[string]string{}
+	replyTo := map[string]string{}
 	sendPlainEmail = func(sender emailpkg.Resend, to, subject, sentBody string) error {
 		subjects[to] = subject
+		replyTo[to] = sender.ReplyTo
 		return nil
 	}
 
-	sent, err := sendDailyEmails(app.Config{
+	cfg := app.Config{
 		BaseURL:        "https://igrec.net",
+		AppSecret:      "test-secret",
 		DailyEmailFrom: "Y <_@igrec.net>",
-	}, db)
+	}
+	sent, err := sendDailyEmails(cfg, db)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,6 +131,9 @@ func TestSendDailyEmailsSubjectReflectsWhetherUserPostedToday(t *testing.T) {
 	}
 	if subjects["waiting@example.com"] != ">>" {
 		t.Fatalf("expected waiting user subject >>, got %q", subjects["waiting@example.com"])
+	}
+	if want := "Y <" + app.ReplyAddress(cfg, waiting) + ">"; replyTo["waiting@example.com"] != want {
+		t.Fatalf("expected signed reply address %q, got %q", want, replyTo["waiting@example.com"])
 	}
 }
 

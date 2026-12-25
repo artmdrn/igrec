@@ -444,7 +444,7 @@ limit 1`, userID), &user)
 
 func (db *DB) UserByEmail(email string) (User, error) {
 	var user User
-	err := scanUser(db.QueryRow(`select `+userColumns+` from users where lower(email) = lower(?) and suspended_at is null`, strings.TrimSpace(email)), &user)
+	err := scanUser(db.QueryRow(`select `+userColumns+` from users where lower(email) = lower(?) and email != '' and suspended_at is null`, strings.TrimSpace(email)), &user)
 	return user, err
 }
 

@@ -33,5 +33,8 @@ jobs:
       - name: Test unit and integration packages
         run: go test -count=1 ./...
 
+      - name: Test email worker
+        run: node --test cloudflare/email-worker.test.mjs
+
       - name: Build
         run: go build ./cmd/igrec

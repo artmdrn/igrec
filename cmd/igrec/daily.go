@@ -57,7 +57,7 @@ func sendDailyEmails(cfg app.Config, db *store.DB) (int, error) {
 		err = sendPlainEmail(emailpkg.Resend{
 			APIKey:  cfg.ResendAPIKey,
 			From:    cfg.DailyEmailFrom,
-			ReplyTo: fmt.Sprintf("Y <_+%s@igrec.net>", candidate.User.Username),
+			ReplyTo: fmt.Sprintf("Y <%s>", app.ReplyAddress(cfg, candidate.User)),
 			Headers: map[string]string{
 				"List-Unsubscribe":      "<" + unsubscribe + ">",
 				"List-Unsubscribe-Post": "List-Unsubscribe=One-Click",

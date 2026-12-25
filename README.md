@@ -25,7 +25,7 @@ Registration is invite-only. Operators can create invites at `/operator/invites`
 
 Users sign in by magic link through `/login`; no passwords are stored. `/write` and `/settings` require a session.
 
-Email is an attachable contact method, not the root account. Logged-in users can add or change it from `/settings` by confirming a link. Transactional email uses `Y` as the sender name with sigil addresses intentionally: magic-link login comes from `!@igrec.net`, and daily nudges come from `_@igrec.net`. Daily replies use tagged addresses like `_+username@igrec.net` so a reply still maps to the right account if the sender address is rewritten.
+Email is an attachable contact method, not the root account. Logged-in users can add or change it from `/settings` by confirming a link. Transactional email uses `Y` as the sender name with sigil addresses intentionally: magic-link login comes from `!@igrec.net`, and daily nudges come from `_@igrec.net`. Daily mail carries a signed reply address, `_+<user id>.<signature>@igrec.net`, so a reply still maps to the right account if the sender address is rewritten. Mail to any other address is accepted only when it comes from the address on the account and Cloudflare reports an SPF pass for that address.
 
 Send daily nudges with:
 
