@@ -554,28 +554,77 @@ where sessions.token_hash = ? and sessions.expires_at > current_timestamp and `+
 }
 
 func (db *DB) CreateUser(username, email string) (User, error) {
-	email = strings.ToLower(strings.TrimSpace(email))
 	tx, err := db.Begin()
 	if err != nil {
 		return User{}, err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`insert into users(username, email, timestamp_preference) values(?, ?, 'smart')`, username, email)
+	id, err := createUser(tx, username, email)
 	if err != nil {
 		return User{}, err
-	}
-	id, _ := res.LastInsertId()
-	if email != "" {
-		if _, err := tx.Exec(`insert into auth_identities(user_id, provider, subject) values(?, 'email', ?)`, id, email); err != nil {
-			return User{}, err
-		}
 	}
 	if err := tx.Commit(); err != nil {
 		return User{}, err
 	}
-	var user User
-	err = scanUser(db.QueryRow(`select `+userColumns+` from users where id = ?`, id), &user)
-	return user, err
+	return db.UserByID(id)
+}
+
+// ErrInviteInvalid means that an invite does not exist or was already used.
+var ErrInviteInvalid = errors.New("invite is not valid")
+
+// JoinWithInvite uses up an invite and creates the account in one step, so an
+// invite admits one person and is not lost when the name is taken.
+func (db *DB) JoinWithInvite(code, username, email string) (User, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return User{}, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`update invites set used_at = current_timestamp where code = ? and used_at is null`, code)
+	if err != nil {
+		return User{}, err
+	}
+	if rows, _ := res.RowsAffected(); rows == 0 {
+		return User{}, ErrInviteInvalid
+	}
+	// Names are matched exactly, so accounts from before this check keep
+	// working. New ones must not look like an existing one.
+	var taken int
+	if err := tx.QueryRow(`select count(*) from users where lower(username) = lower(?)`, username).Scan(&taken); err != nil {
+		return User{}, err
+	}
+	if taken > 0 {
+		return User{}, errors.New("username is taken")
+	}
+	id, err := createUser(tx, username, email)
+	if err != nil {
+		return User{}, err
+	}
+	if _, err := tx.Exec(`update invites set used_by = ? where code = ?`, id, code); err != nil {
+		return User{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return User{}, err
+	}
+	return db.UserByID(id)
+}
+
+func createUser(tx *sql.Tx, username, email string) (int64, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	res, err := tx.Exec(`insert into users(username, email, timestamp_preference) values(?, ?, 'smart')`, username, email)
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	if email != "" {
+		if _, err := tx.Exec(`insert into auth_identities(user_id, provider, subject) values(?, 'email', ?)`, id, email); err != nil {
+			return 0, err
+		}
+	}
+	return id, nil
 }
 
 func (db *DB) CreateInvite(code string) error {

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -811,4 +813,69 @@ func cookieByName(resp *http.Response, name string) *http.Cookie {
 
 func farFuture() (at time.Time) {
 	return time.Now().Add(24 * time.Hour)
+}
+
+func postJoin(t *testing.T, a *App, invite, username, email string) *httptest.ResponseRecorder {
+	t.Helper()
+	form := url.Values{csrfField: {"token"}, "invite": {invite}, "username": {username}, "email": {email}}
+	req := httptest.NewRequest(http.MethodPost, "/join", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: csrfCookie, Value: "token"})
+	w := httptest.NewRecorder()
+	a.join(w, req)
+	return w
+}
+
+func TestInviteAdmitsOnePerson(t *testing.T) {
+	a := testApp(t)
+	if err := a.db.CreateInvite("one-seat"); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	var admitted atomic.Int32
+	for i := range 12 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			name := "racer" + strconv.Itoa(i)
+			if w := postJoin(t, a, "one-seat", name, name+"@example.com"); w.Code == http.StatusSeeOther {
+				admitted.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if users, err := a.db.CountUsers(); err != nil || users != 1 || admitted.Load() != 1 {
+		t.Fatalf("one invite made %d accounts and admitted %d, err=%v", users, admitted.Load(), err)
+	}
+}
+
+func TestJoinKeepsTheInviteWhenTheNameIsTaken(t *testing.T) {
+	a := testApp(t)
+	if _, err := a.db.CreateUser("Alice", "alice@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.db.CreateInvite("invite"); err != nil {
+		t.Fatal(err)
+	}
+	for name, email := range map[string]string{
+		"Alice":  "other@example.com",
+		"alice":  "other@example.com",
+		"aLiCe":  "other@example.com",
+		"alice2": "alice@example.com",
+		"mallet": "x <other@example.com>",
+	} {
+		if w := postJoin(t, a, "invite", name, email); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "error") {
+			t.Errorf("@%s with %s: status %d", name, email, w.Code)
+		}
+	}
+	if w := postJoin(t, a, "invite", "bob", "bob@example.com"); w.Code != http.StatusSeeOther {
+		t.Fatalf("the invite was lost: status %d: %s", w.Code, w.Body.String())
+	}
+	bob, err := a.db.UserByUsername("bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if invite, err := a.db.InviteByCode("invite"); err != nil || !invite.UsedAt.Valid || invite.UsedBy.Int64 != bob.ID {
+		t.Fatalf("invite %+v, err=%v", invite, err)
+	}
 }

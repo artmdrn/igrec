@@ -46,7 +46,7 @@ func (a *App) join(w http.ResponseWriter, r *http.Request) {
 			a.render(w, r, "join.html", a.withCSRF(w, r, map[string]any{"Error": usernameErr.Error(), "Invite": inviteCode, "Username": r.FormValue("username"), "Email": email}))
 			return
 		}
-		if _, err := mail.ParseAddress(email); err != nil {
+		if address, err := mail.ParseAddress(email); err != nil || address.Address != email {
 			a.render(w, r, "join.html", a.withCSRF(w, r, map[string]any{"Error": "email is not valid", "Invite": inviteCode, "Username": username, "Email": email}))
 			return
 		}
@@ -55,13 +55,13 @@ func (a *App) join(w http.ResponseWriter, r *http.Request) {
 			a.render(w, r, "join.html", a.withCSRF(w, r, map[string]any{"Error": "invite is not valid", "Invite": inviteCode, "Username": username, "Email": email}))
 			return
 		}
-		user, err := a.db.CreateUser(username, email)
-		if err != nil {
-			a.render(w, r, "join.html", a.withCSRF(w, r, map[string]any{"Error": "username or email is already taken", "Invite": inviteCode, "Username": username, "Email": email}))
+		user, err := a.db.JoinWithInvite(invite.Code, username, email)
+		if errors.Is(err, store.ErrInviteInvalid) {
+			a.render(w, r, "join.html", a.withCSRF(w, r, map[string]any{"Error": "invite is not valid", "Invite": inviteCode, "Username": username, "Email": email}))
 			return
 		}
-		if err := a.db.UseInvite(invite.Code, user.ID); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+		if err != nil {
+			a.render(w, r, "join.html", a.withCSRF(w, r, map[string]any{"Error": "username or email is already taken", "Invite": inviteCode, "Username": username, "Email": email}))
 			return
 		}
 		if invite.InviterID.Valid {
