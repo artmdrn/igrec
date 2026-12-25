@@ -312,12 +312,11 @@ func mastodonIdentitySubject(acct, instanceHost string) (string, error) {
 	if acct == "" || instanceHost == "" {
 		return "", errors.New("missing account")
 	}
-	if strings.Contains(acct, "@") {
-		local, domain, ok := strings.Cut(acct, "@")
-		if !ok || local == "" || domain == "" {
-			return "", errors.New("invalid account")
-		}
-		return strings.ToLower(local + "@" + domain), nil
+	// An instance only vouches for its own accounts. Anyone can run one, so a
+	// foreign domain here would let it sign in as somebody else.
+	local, domain, qualified := strings.Cut(acct, "@")
+	if local == "" || (qualified && !strings.EqualFold(domain, instanceHost)) {
+		return "", errors.New("invalid account")
 	}
-	return strings.ToLower(acct + "@" + instanceHost), nil
+	return strings.ToLower(local + "@" + instanceHost), nil
 }

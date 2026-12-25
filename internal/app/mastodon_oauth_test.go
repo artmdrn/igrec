@@ -158,6 +158,52 @@ func TestMastodonCallbackRejectsUnknownAccount(t *testing.T) {
 	}
 }
 
+func TestMastodonCallbackRejectsAccountOfAnotherInstance(t *testing.T) {
+	a := testApp(t)
+	user, err := a.db.CreateUser("victim", "victim@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.db.LinkAuthIdentity(user.ID, "mastodon", "alice@mastodon.social"); err != nil {
+		t.Fatal(err)
+	}
+	a.outbound = &http.Client{Transport: mastodonOAuthTransport(t, "alice@mastodon.social")}
+
+	start := postMastodonStart(t, a, "mastodon.example", "/write")
+	location, err := url.Parse(start.Header.Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/auth/mastodon/callback?code=good-code&state="+url.QueryEscape(location.Query().Get("state")), nil)
+	for _, cookie := range start.Cookies() {
+		req.AddCookie(cookie)
+	}
+	w := httptest.NewRecorder()
+	a.mastodonCallback(w, req)
+
+	if cookieByName(w.Result(), sessionCookie) != nil {
+		t.Fatal("mastodon.example signed in as an account of mastodon.social")
+	}
+}
+
+func TestMastodonIdentitySubject(t *testing.T) {
+	for acct, want := range map[string]string{
+		"Alice":                                  "alice@mastodon.example",
+		"@alice":                                 "alice@mastodon.example",
+		"alice@Mastodon.Example":                 "alice@mastodon.example",
+		"alice@mastodon.social":                  "",
+		"alice@":                                 "",
+		"@@mastodon.example":                     "",
+		"alice@mastodon.example@mastodon.social": "",
+		"":                                       "",
+	} {
+		got, err := mastodonIdentitySubject(acct, "mastodon.example")
+		if got != want || (err == nil) != (want != "") {
+			t.Errorf("mastodonIdentitySubject(%q) = %q, %v, want %q", acct, got, err, want)
+		}
+	}
+}
+
 func postMastodonStart(t *testing.T, a *App, instance, next string) *http.Response {
 	t.Helper()
 	csrf := "csrf-token"
