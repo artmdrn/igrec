@@ -819,9 +819,11 @@ func (db *DB) ActivityPubKey(userID int64) (ActivityPubKey, error) {
 	return key, err
 }
 
+// CreateActivityPubKey stores the key unless the user has one already: other
+// servers remember the first key they saw.
 func (db *DB) CreateActivityPubKey(userID int64, privateKeyPEM, publicKeyPEM string) error {
 	_, err := db.Exec(`insert into activitypub_keys(user_id, private_key_pem, public_key_pem) values(?, ?, ?)
-on conflict(user_id) do update set private_key_pem = excluded.private_key_pem, public_key_pem = excluded.public_key_pem`, userID, privateKeyPEM, publicKeyPEM)
+on conflict(user_id) do nothing`, userID, privateKeyPEM, publicKeyPEM)
 	return err
 }
 
@@ -1245,6 +1247,21 @@ func (db *DB) MarkActivityPubDeliveryFailed(id int64, attempts int, nextAt time.
 		lastError = lastError[:1000]
 	}
 	_, err := db.Exec(`update activitypub_deliveries set attempts = ?, next_at = ?, last_error = ? where id = ?`, attempts, nextAt.UTC(), lastError, id)
+	return err
+}
+
+func (db *DB) DeleteActivityPubDelivery(id int64) error {
+	_, err := db.Exec(`delete from activitypub_deliveries where id = ?`, id)
+	return err
+}
+
+// DeleteActivityPubInbox forgets an inbox that no longer exists: its followers
+// and whatever still waits for it.
+func (db *DB) DeleteActivityPubInbox(inbox string) error {
+	if _, err := db.Exec(`delete from follows where inbox_url = ?`, inbox); err != nil {
+		return err
+	}
+	_, err := db.Exec(`delete from activitypub_deliveries where inbox_url = ? and delivered_at is null`, inbox)
 	return err
 }
 

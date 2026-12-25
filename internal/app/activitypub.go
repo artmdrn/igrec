@@ -8,6 +8,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
@@ -410,7 +411,16 @@ func (a *App) startAccountMigration(ctx context.Context, user store.User) error 
 	return nil
 }
 
+// maxActivityPubAttempts covers about a week with the delays below.
+const maxActivityPubAttempts = 10
+
+var errInboxGone = errors.New("remote inbox is gone")
+
 func (a *App) enqueueActivityPubDelivery(user store.User, inbox string, activity any, cause error) {
+	if errors.Is(cause, errInboxGone) {
+		a.forgetActivityPubInbox(inbox)
+		return
+	}
 	raw, err := json.Marshal(activity)
 	if err != nil {
 		log.Printf("activitypub queue marshal failed user=%s inbox=%s err=%v", user.Username, inbox, err)
@@ -425,6 +435,12 @@ func (a *App) enqueueActivityPubDelivery(user store.User, inbox string, activity
 	}
 }
 
+func (a *App) forgetActivityPubInbox(inbox string) {
+	if err := a.db.DeleteActivityPubInbox(inbox); err != nil {
+		log.Printf("activitypub inbox cleanup failed inbox=%s err=%v", inbox, err)
+	}
+}
+
 func (a *App) RetryActivityPubDeliveries(limit int) (int, int, error) {
 	deliveries, err := a.db.DueActivityPubDeliveries(time.Now(), limit)
 	if err != nil {
@@ -434,14 +450,26 @@ func (a *App) RetryActivityPubDeliveries(limit int) (int, int, error) {
 	failed := 0
 	for _, delivery := range deliveries {
 		user, err := a.db.UserByID(delivery.UserID)
-		if err != nil {
+		if err == nil && user.SuspendedAt.Valid {
+			err = errors.New("account is suspended")
+		}
+		if err == nil {
+			err = a.deliverActivityBytes(user, delivery.Inbox, delivery.Activity)
+		}
+		if errors.Is(err, errInboxGone) {
 			failed++
-			_ = a.db.MarkActivityPubDeliveryFailed(delivery.ID, delivery.Attempts+1, nextActivityPubRetry(delivery.Attempts+1), err.Error())
+			a.forgetActivityPubInbox(delivery.Inbox)
 			continue
 		}
-		if err := a.deliverActivityBytes(user, delivery.Inbox, delivery.Activity); err != nil {
+		if err != nil {
 			failed++
-			_ = a.db.MarkActivityPubDeliveryFailed(delivery.ID, delivery.Attempts+1, nextActivityPubRetry(delivery.Attempts+1), err.Error())
+			attempts := delivery.Attempts + 1
+			if attempts >= maxActivityPubAttempts {
+				log.Printf("activitypub delivery given up user=%s inbox=%s attempts=%d err=%v", user.Username, delivery.Inbox, attempts, err)
+				_ = a.db.DeleteActivityPubDelivery(delivery.ID)
+				continue
+			}
+			_ = a.db.MarkActivityPubDeliveryFailed(delivery.ID, attempts, nextActivityPubRetry(attempts), err.Error())
 			continue
 		}
 		if err := a.db.MarkActivityPubDeliveryDelivered(delivery.ID); err != nil {
@@ -509,6 +537,9 @@ func (a *App) deliverActivityBytes(user store.User, inbox string, raw []byte) er
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusGone {
+		return errInboxGone
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 		return fmt.Errorf("remote status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
@@ -538,8 +569,8 @@ func (a *App) activityPubPrivateKey(user store.User) (*rsa.PrivateKey, error) {
 
 func (a *App) ensureActivityPubKey(userID int64) (store.ActivityPubKey, error) {
 	key, err := a.db.ActivityPubKey(userID)
-	if err == nil {
-		return key, nil
+	if !errors.Is(err, sql.ErrNoRows) {
+		return key, err
 	}
 	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -554,7 +585,8 @@ func (a *App) ensureActivityPubKey(userID int64) (store.ActivityPubKey, error) {
 	if err := a.db.CreateActivityPubKey(userID, string(privatePEM), string(publicPEM)); err != nil {
 		return store.ActivityPubKey{}, err
 	}
-	return store.ActivityPubKey{UserID: userID, PrivateKeyPEM: string(privatePEM), PublicKeyPEM: string(publicPEM)}, nil
+	// Two requests can get here at once; both use the key that was stored.
+	return a.db.ActivityPubKey(userID)
 }
 
 func signActivityPubRequest(req *http.Request, key *rsa.PrivateKey, keyID string) error {
