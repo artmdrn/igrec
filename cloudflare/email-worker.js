@@ -1,8 +1,7 @@
 export default {
   async email(message, env) {
-    const raw = await new Response(message.raw).text();
-    const body = firstTextBody(raw);
-    const attachments = imageAttachments(raw).slice(0, 1);
+    const raw = binaryString(await new Response(message.raw).arrayBuffer()).replace(/\r\n/g, "\n");
+    const parts = leafParts(raw);
 
     const response = await fetch(env.IGREC_INBOUND_URL, {
       method: "POST",
@@ -14,8 +13,8 @@ export default {
         from: message.from,
         from_verified: senderVerified(raw, message.from),
         to: message.to,
-        text: body,
-        attachments
+        text: textBody(parts),
+        attachments: imageAttachments(parts).slice(0, 1)
       })
     });
     if (response.status === 400 || response.status === 404) {
@@ -38,7 +37,7 @@ export default {
 function senderVerified(raw, from) {
   const sender = from.trim().toLowerCase();
   if (!/^[^\s"(),:;<>@\\]+@[a-z0-9.-]+$/.test(sender)) return false;
-  const header = headerBlock(raw.replace(/\r\n/g, "\n")).replace(/\n[ \t]+/g, " ");
+  const header = splitPart(raw)[0].replace(/\n[ \t]+/g, " ");
   const field = header.match(/^authentication-results:(.*)$/im);
   if (!field) return false;
   const [server, ...results] = field[1].split(";");
@@ -51,61 +50,55 @@ function senderVerified(raw, from) {
   });
 }
 
-function firstTextBody(raw) {
-  const normalized = raw.replace(/\r\n/g, "\n");
-  const headers = headerMap(headerBlock(normalized));
-  const contentType = headers.get("content-type") || "";
-  const boundary = boundaryFrom(contentType);
-  if (boundary) {
-    for (const part of multipartParts(normalized, boundary)) {
-      const partHeaders = headerMap(headerBlock(part));
-      const partType = (partHeaders.get("content-type") || "text/plain").toLowerCase();
-      if (partType.startsWith("text/plain")) {
-        return cleanBody(decodeTransfer(partBody(part), partHeaders.get("content-transfer-encoding") || ""));
-      }
-    }
+// One character per byte: each part of a message has its own charset, so the
+// bytes can only become text once the part is known.
+function binaryString(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const chunks = [];
+  for (let i = 0; i < bytes.length; i += 32768) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + 32768)));
   }
-  return cleanBody(partBody(normalized));
+  return chunks.join("");
 }
 
-function imageAttachments(raw) {
-  const found = [];
-  collectImageParts(raw.replace(/\r\n/g, "\n"), found, 0);
-  return found;
+function splitPart(raw) {
+  if (raw.startsWith("\n")) return ["", raw.slice(1)];
+  const idx = raw.indexOf("\n\n");
+  return idx >= 0 ? [raw.slice(0, idx), raw.slice(idx + 2)] : [raw, ""];
 }
 
-function collectImageParts(raw, found, depth) {
-  if (depth > 4 || found.length >= 1) return;
-  const headers = headerMap(headerBlock(raw));
-  const contentType = headers.get("content-type") || "";
-  const boundary = boundaryFrom(contentType);
-  if (boundary) {
-    for (const part of multipartParts(raw, boundary)) {
-      collectImageParts(part, found, depth + 1);
-      if (found.length >= 1) return;
-    }
-    return;
+// leafParts returns the parts that hold content, whatever multipart
+// containers they are nested in.
+function leafParts(raw, depth = 0) {
+  const [head, body] = splitPart(raw);
+  const headers = headerMap(head);
+  const contentType = headers.get("content-type") || "text/plain";
+  const boundary = /^multipart\//i.test(contentType) ? boundaryFrom(contentType) : "";
+  if (!boundary) return [{ headers, contentType, body }];
+  if (depth > 4) return [];
+  return multipartParts(body, boundary).flatMap((part) => leafParts(part, depth + 1));
+}
+
+function textBody(parts) {
+  for (const { headers, contentType, body } of parts) {
+    if (!/^text\/plain\b/i.test(contentType)) continue;
+    if (/^attachment\b/i.test(headers.get("content-disposition") || "")) continue;
+    const bytes = decodeTransfer(body, headers.get("content-transfer-encoding") || "");
+    const text = cleanBody(decodeCharset(bytes, contentType));
+    if (text) return text;
   }
-
-  const partType = contentType.toLowerCase();
-  if (!partType.startsWith("image/jpeg") && !partType.startsWith("image/png")) return;
-  const transfer = (headers.get("content-transfer-encoding") || "").toLowerCase();
-  if (transfer !== "base64") return;
-  found.push({
-    filename: filenameFrom(headers.get("content-disposition") || "") || filenameFrom(contentType),
-    content_type: partType.split(";")[0],
-    data: partBody(raw).replace(/\s/g, "")
-  });
+  return "";
 }
 
-function headerBlock(raw) {
-  const idx = raw.indexOf("\n\n");
-  return idx >= 0 ? raw.slice(0, idx) : "";
-}
-
-function partBody(raw) {
-  const idx = raw.indexOf("\n\n");
-  return idx >= 0 ? raw.slice(idx + 2) : raw;
+function imageAttachments(parts) {
+  return parts
+    .filter(({ headers, contentType }) => /^image\/(jpeg|png)\b/i.test(contentType) &&
+      (headers.get("content-transfer-encoding") || "").toLowerCase() === "base64")
+    .map(({ headers, contentType, body }) => ({
+      filename: filenameFrom(headers.get("content-disposition") || "") || filenameFrom(contentType),
+      content_type: contentType.toLowerCase().split(";")[0].trim(),
+      data: body.replace(/\s/g, "")
+    }));
 }
 
 function headerMap(block) {
@@ -134,12 +127,17 @@ function filenameFrom(value) {
   return match ? (match[1] || match[2]) : "";
 }
 
-function multipartParts(raw, boundary) {
-  return raw
-    .split(`--${boundary}`)
-    .slice(1)
-    .filter((part) => !part.trim().startsWith("--"))
-    .map((part) => part.replace(/^\n/, ""));
+function multipartParts(body, boundary) {
+  const escaped = boundary.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const parts = [];
+  let start = -1;
+  for (const match of body.matchAll(new RegExp(`^--${escaped}(--)?[ \\t]*$`, "gm"))) {
+    if (start >= 0) parts.push(body.slice(start, match.index - 1));
+    if (match[1]) return parts;
+    start = match.index + match[0].length + 1;
+  }
+  if (start >= 0) parts.push(body.slice(start));
+  return parts;
 }
 
 function decodeTransfer(body, encoding) {
@@ -152,10 +150,19 @@ function decodeTransfer(body, encoding) {
   }
   if (encoding.toLowerCase() === "quoted-printable") {
     return body
-      .replace(/=\n/g, "")
+      .replace(/=[ \t]*\n/g, "")
       .replace(/=([0-9A-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
   }
   return body;
+}
+
+function decodeCharset(binary, contentType) {
+  const match = contentType.match(/charset="?([^\s";]+)/i);
+  try {
+    return new TextDecoder(match ? match[1] : "utf-8").decode(Uint8Array.from(binary, (c) => c.charCodeAt(0)));
+  } catch {
+    return binary;
+  }
 }
 
 function cleanBody(body) {
