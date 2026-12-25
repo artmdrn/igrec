@@ -116,6 +116,14 @@ func (a *App) indieAuthCallback(w http.ResponseWriter, r *http.Request) {
 		a.renderLogin(w, r, map[string]any{"Error": "IndieAuth returned an invalid profile URL"})
 		return
 	}
+	// Any server can answer with any profile URL, and accounts are linked to a
+	// whole domain. So the root page of that domain, not a page below it that
+	// someone else may own, has to name the server that answered.
+	confirmed, err := a.discoverIndieAuthEndpoint(r.Context(), &url.URL{Scheme: "https", Host: verified.Host, Path: "/"})
+	if err != nil || confirmed.String() != endpoint.String() {
+		a.renderLogin(w, r, map[string]any{"Error": verified.Host + " does not name this IndieAuth server on its home page"})
+		return
+	}
 	user, err := a.db.UserByAuthIdentity("indieauth_domain", verified.Host)
 	if err != nil {
 		user, err = a.db.UserByDomain(verified.Host)

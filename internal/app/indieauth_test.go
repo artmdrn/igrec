@@ -155,6 +155,58 @@ func TestIndieAuthCallbackRejectsUnknownDomain(t *testing.T) {
 	}
 }
 
+func TestIndieAuthCallbackRequiresTheDomainToNameTheServer(t *testing.T) {
+	for name, profile := range map[string]string{
+		"profile on another domain":      "https://victim.example/",
+		"page on a shared domain":        "https://shared.example/~mallory/",
+		"domain without IndieAuth":       "https://plain.example/",
+		"another endpoint on the domain": "https://other.example/",
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := testApp(t)
+			endpoints := map[string]string{
+				"https://evil.example/":            "https://evil.example/auth",
+				"https://shared.example/~mallory/": "https://evil.example/auth",
+				"https://shared.example/":          "https://shared.example/auth",
+				"https://victim.example/":          "https://victim.example/auth",
+				"https://other.example/":           "https://evil.example/auth?tenant=victim",
+			}
+			a.outbound = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Method == http.MethodPost {
+					return textResponse(200, `{"me":"`+profile+`"}`, http.Header{"Content-Type": {"application/json"}}), nil
+				}
+				return textResponse(200, `<link rel="authorization_endpoint" href="`+endpoints[req.URL.String()]+`">`, http.Header{"Content-Type": {"text/html"}}), nil
+			})}
+			host := strings.Split(profile, "/")[2]
+			user, err := a.db.CreateUser("victim", "victim@example.com")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := a.db.LinkAuthIdentity(user.ID, "indieauth_domain", host); err != nil {
+				t.Fatal(err)
+			}
+
+			start := postIndieAuthStart(t, a, "https://evil.example", "/write")
+			location, err := url.Parse(start.Header.Get("Location"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodGet, "/auth/indieauth/callback?code=c&state="+url.QueryEscape(location.Query().Get("state")), nil)
+			for _, cookie := range start.Cookies() {
+				req.AddCookie(cookie)
+			}
+			w := httptest.NewRecorder()
+			a.indieAuthCallback(w, req)
+			if cookieByName(w.Result(), sessionCookie) != nil {
+				t.Fatalf("evil.example signed in as the owner of %s", host)
+			}
+			if !strings.Contains(w.Body.String(), "does not name this IndieAuth server") {
+				t.Fatalf("unexpected answer: %s", w.Body.String())
+			}
+		})
+	}
+}
+
 func postIndieAuthStart(t *testing.T, a *App, me, next string) *http.Response {
 	t.Helper()
 	csrf := "csrf-token"
