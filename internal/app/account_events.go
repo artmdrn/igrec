@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -76,6 +77,7 @@ func (a *App) sendPushToUser(userID int64, msg pushMessage) error {
 		VAPIDPublicKey:  a.cfg.VAPIDPublic,
 		VAPIDPrivateKey: a.cfg.VAPIDPrivate,
 	}
+	var failures []error
 	for _, subscription := range subscriptions {
 		resp, err := sendBrowserPushNotification(payload, &webpush.Subscription{
 			Endpoint: subscription.Endpoint,
@@ -85,25 +87,23 @@ func (a *App) sendPushToUser(userID int64, msg pushMessage) error {
 			},
 		}, options)
 		if err != nil {
-			return fmt.Errorf("send push endpoint %s: %w", subscription.Endpoint, err)
-		}
-		if resp == nil {
+			failures = append(failures, err)
 			continue
 		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
 
 		switch resp.StatusCode {
-		case http.StatusCreated, http.StatusAccepted:
+		case http.StatusOK, http.StatusCreated, http.StatusAccepted:
 		case http.StatusGone, http.StatusNotFound:
 			if err := a.db.DeletePushSubscription(userID, subscription.Endpoint); err != nil {
-				return err
+				failures = append(failures, err)
 			}
 		default:
-			return fmt.Errorf("send push endpoint %s: unexpected status %s", subscription.Endpoint, resp.Status)
+			failures = append(failures, fmt.Errorf("push service answered %s", resp.Status))
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 func pushSubscriber(cfg Config) string {

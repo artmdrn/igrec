@@ -48,7 +48,7 @@
     function setMode(hasSubscription) {
       button.textContent = hasSubscription ? "disable browser notifications" : "enable browser notifications";
       if (!hasSubscription && status && !status.textContent) {
-        status.textContent = "Store this browser so push delivery can be wired in next.";
+        status.textContent = "Notifications are off in this browser.";
       }
     }
 
@@ -70,7 +70,37 @@
       });
     }
 
+    function subscribe() {
+      return registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(vapidKey)
+      }).then(function (subscription) {
+        var json = subscription.toJSON();
+        return post("/push/subscribe", {
+          csrf_token: csrfToken,
+          endpoint: json.endpoint || "",
+          p256dh: json.keys && json.keys.p256dh ? json.keys.p256dh : "",
+          auth: json.keys && json.keys.auth ? json.keys.auth : ""
+        });
+      }).then(function (payload) {
+        setPushCount(countNode, payload.subscription_count || 0);
+        setMode(true);
+        if (status) status.textContent = "This browser is ready for igrec push notifications.";
+      });
+    }
+
+    // A subscription only works with the server key it was made with. Renew it
+    // when that key has been replaced.
+    function madeWithOldKey(subscription) {
+      var key = subscription.options && subscription.options.applicationServerKey;
+      if (!key) return false;
+      return new Uint8Array(key).join() !== urlBase64ToUint8Array(vapidKey).join();
+    }
+
     registration.pushManager.getSubscription().then(function (subscription) {
+      if (subscription && madeWithOldKey(subscription)) {
+        return subscription.unsubscribe().then(subscribe);
+      }
       setMode(Boolean(subscription));
     }).catch(function () {
       if (status) status.textContent = "Could not inspect browser notification state.";
@@ -98,22 +128,7 @@
           if (permission !== "granted") {
             throw new Error("notification permission denied");
           }
-          return registration.pushManager.subscribe({
-            userVisibleOnly: true,
-            applicationServerKey: urlBase64ToUint8Array(vapidKey)
-          });
-        }).then(function (nextSubscription) {
-          var json = nextSubscription.toJSON();
-          return post("/push/subscribe", {
-            csrf_token: csrfToken,
-            endpoint: json.endpoint || "",
-            p256dh: json.keys && json.keys.p256dh ? json.keys.p256dh : "",
-            auth: json.keys && json.keys.auth ? json.keys.auth : ""
-          });
-        }).then(function (payload) {
-          setPushCount(countNode, payload.subscription_count || 0);
-          setMode(true);
-          if (status) status.textContent = "This browser is ready for igrec push notifications.";
+          return subscribe();
         });
       }).catch(function (error) {
         if (status) status.textContent = error && error.message ? error.message : "Notification setup failed.";

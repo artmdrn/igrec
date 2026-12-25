@@ -1,9 +1,61 @@
 package email
 
 import (
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 )
+
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (fn transportFunc) RoundTrip(req *http.Request) (*http.Response, error) { return fn(req) }
+
+func TestSendPlainRetriesWhenRateLimited(t *testing.T) {
+	for name, test := range map[string]struct {
+		statuses []int
+		wantErr  bool
+	}{
+		"accepted":           {[]int{200}, false},
+		"limited, then sent": {[]int{429, 429, 200}, false},
+		"still limited":      {[]int{429, 429, 429}, true},
+		"refused":            {[]int{422}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var bodies []string
+			client := &http.Client{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
+				body, err := io.ReadAll(req.Body)
+				if err != nil {
+					return nil, err
+				}
+				bodies = append(bodies, string(body))
+				if len(bodies) > len(test.statuses) {
+					t.Fatalf("unexpected request %d", len(bodies))
+				}
+				return &http.Response{
+					StatusCode: test.statuses[len(bodies)-1],
+					Header:     http.Header{"Retry-After": {"0"}},
+					Body:       io.NopCloser(strings.NewReader("{}")),
+				}, nil
+			})}
+			err := Resend{APIKey: "test", Client: client}.SendPlain("to@example.com", ">", "ember")
+			if (err != nil) != test.wantErr {
+				t.Errorf("err = %v, want error %v", err, test.wantErr)
+			}
+			if len(bodies) != len(test.statuses) {
+				t.Errorf("%d requests, want %d", len(bodies), len(test.statuses))
+			}
+			for _, body := range bodies {
+				if !strings.Contains(body, `"to@example.com"`) {
+					t.Errorf("request without the message: %q", body)
+				}
+			}
+		})
+	}
+	if defaultClient.Timeout == 0 {
+		t.Error("the default client must have a timeout")
+	}
+}
 
 func TestDailyPromptIncludesOnThisDayWord(t *testing.T) {
 	body := DailyPrompt("author", "ember", false, "https://igrec.net/u/token", "marble")

@@ -6,9 +6,11 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +24,7 @@ import (
 
 func testDailyDB(t *testing.T) *store.DB {
 	t.Helper()
+	dailyEmailPause = 0
 	dbPath := filepath.Join(t.TempDir(), "igrec.db")
 	db, err := store.Open(dbPath)
 	if err != nil {
@@ -236,6 +239,83 @@ func TestSendDailyPushesMarksSentAndPrunesStaleSubscriptions(t *testing.T) {
 	}
 	if staleEndpoint != "https://push.example/stale" {
 		t.Fatalf("expected stale endpoint hit, got %q", staleEndpoint)
+	}
+}
+
+func TestDailyJobContinuesAfterFailures(t *testing.T) {
+	db := testDailyDB(t)
+	keys := mustSubscriptionKeys(t)
+	for _, name := range []string{"first", "second", "third"} {
+		user, err := db.CreateUser(name, name+"@example.com")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.SetEmailOptIn(user.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		for _, device := range []string{"unreachable", "refusing", "working"} {
+			if name == "first" && device == "working" {
+				continue
+			}
+			if err := db.UpsertPushSubscription(user.ID, "https://push.example/"+name+"/"+device, keys.p256dh, keys.auth); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	vapidPrivate, vapidPublic, err := webpush.GenerateVAPIDKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := app.Config{BaseURL: "https://igrec.net", DailyEmailFrom: "Y <_@igrec.net>", VAPIDPublic: vapidPublic, VAPIDPrivate: vapidPrivate}
+
+	originalEmail, originalPush := sendPlainEmail, sendWebPushNotification
+	t.Cleanup(func() { sendPlainEmail, sendWebPushNotification = originalEmail, originalPush })
+	var mailed, pushed []string
+	sendPlainEmail = func(_ emailpkg.Resend, to, _, _ string) error {
+		if to == "first@example.com" {
+			return errors.New("address refused")
+		}
+		mailed = append(mailed, to)
+		return nil
+	}
+	sendWebPushNotification = func(_ []byte, subscription *webpush.Subscription, _ *webpush.Options) (*http.Response, error) {
+		status := http.StatusCreated
+		switch filepath.Base(subscription.Endpoint) {
+		case "unreachable":
+			return nil, errors.New("connection refused")
+		case "refusing":
+			status = http.StatusForbidden
+		default:
+			pushed = append(pushed, subscription.Endpoint)
+		}
+		return &http.Response{StatusCode: status, Status: http.StatusText(status), Body: io.NopCloser(strings.NewReader(""))}, nil
+	}
+
+	err = sendDailyPrompts(cfg, db)
+	if err == nil || !strings.Contains(err.Error(), "daily email to @first: address refused") || !strings.Contains(err.Error(), "daily push to @second") {
+		t.Errorf("expected every failure in the error, got %v", err)
+	}
+	if want := []string{"second@example.com", "third@example.com"}; !slices.Equal(mailed, want) {
+		t.Errorf("mailed %v, want %v", mailed, want)
+	}
+	if want := []string{"https://push.example/second/working", "https://push.example/third/working"}; !slices.Equal(pushed, want) {
+		t.Errorf("pushed %v, want %v", pushed, want)
+	}
+
+	today := time.Now().UTC().Format(time.DateOnly)
+	emails, err := db.DailyEmailCandidates(today, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pushes, err := db.DailyPushCandidates(today, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(emails) != 1 || emails[0].User.Username != "first" || len(pushes) != 1 || pushes[0].User.Username != "first" {
+		t.Errorf("expected only @first to stay unserved, got %d emails and %d pushes", len(emails), len(pushes))
+	}
+	if subscriptions, err := db.PushSubscriptionsByUser(pushes[0].User.ID); err != nil || len(subscriptions) != 2 {
+		t.Errorf("a refused push must not delete the subscription, got %d, err=%v", len(subscriptions), err)
 	}
 }
 

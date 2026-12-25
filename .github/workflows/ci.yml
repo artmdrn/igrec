@@ -33,8 +33,8 @@ jobs:
       - name: Test unit and integration packages
         run: go test -count=1 ./...
 
-      - name: Test email worker
-        run: node --test cloudflare/email-worker.test.mjs
+      - name: Test email worker and browser script
+        run: node --test cloudflare/email-worker.test.mjs web/pwa.test.mjs
 
       - name: Test release script
         run: ./deploy/release_test.sh

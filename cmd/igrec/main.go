@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -62,15 +63,9 @@ func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "send-daily-email":
-			emailSent, err := sendDailyEmails(cfg, db)
-			if err != nil {
+			if err := sendDailyPrompts(cfg, db); err != nil {
 				log.Fatal(err)
 			}
-			pushUsers, pushDeliveries, err := sendDailyPushes(cfg, db, app.NewOutboundClient())
-			if err != nil {
-				log.Fatal(err)
-			}
-			log.Printf("daily prompts sent email_users=%d push_users=%d push_deliveries=%d", emailSent, pushUsers, pushDeliveries)
 			return
 		case "daily-email-status":
 			if err := printDailyEmailStatus(db); err != nil {
@@ -134,6 +129,14 @@ func main() {
 			log.Printf("shutdown error: %v", err)
 		}
 	}
+}
+
+// sendDailyPrompts sends mail and pushes independently of each other.
+func sendDailyPrompts(cfg app.Config, db *store.DB) error {
+	emailSent, emailErr := sendDailyEmails(cfg, db)
+	pushUsers, pushDeliveries, pushErr := sendDailyPushes(cfg, db, app.NewOutboundClient())
+	log.Printf("daily prompts sent email_users=%d push_users=%d push_deliveries=%d", emailSent, pushUsers, pushDeliveries)
+	return errors.Join(emailErr, pushErr)
 }
 
 func env(key, fallback string) string {
