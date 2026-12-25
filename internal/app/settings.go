@@ -227,7 +227,7 @@ func (a *App) friends(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				log.Printf("create follow failed follower=@%s target=@%s err=%v", user.Username, target.Username, err)
 			} else if created {
-				a.notifyFollowedUser(target, user)
+				go a.notifyFollowedUser(target, user)
 			}
 		}
 		http.Redirect(w, r, safeNext(r.FormValue("next")), http.StatusSeeOther)

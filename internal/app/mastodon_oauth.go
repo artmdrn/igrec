@@ -37,7 +37,7 @@ func (a *App) mastodonStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	redirectURI := strings.TrimRight(a.cfg.BaseURL, "/") + "/auth/mastodon/callback"
-	clientID, clientSecret, err := registerMastodonOAuthApp(r.Context(), instance, redirectURI, strings.TrimRight(a.cfg.BaseURL, "/")+"/")
+	clientID, clientSecret, err := a.registerMastodonOAuthApp(r.Context(), instance, redirectURI, strings.TrimRight(a.cfg.BaseURL, "/")+"/")
 	if err != nil {
 		a.render(w, r, "login.html", a.withCSRF(w, r, map[string]any{"Error": err.Error(), "MastodonInstance": instance.Host, "Next": safeNext(r.FormValue("next"))}))
 		return
@@ -116,12 +116,12 @@ func (a *App) mastodonCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	redirectURI := strings.TrimRight(a.cfg.BaseURL, "/") + "/auth/mastodon/callback"
-	token, err := exchangeMastodonOAuthCode(r.Context(), instance, clientID, clientSecret, redirectURI, code)
+	token, err := a.exchangeMastodonOAuthCode(r.Context(), instance, clientID, clientSecret, redirectURI, code)
 	if err != nil {
 		a.render(w, r, "login.html", map[string]any{"Error": err.Error()})
 		return
 	}
-	account, err := verifyMastodonAccount(r.Context(), instance, token)
+	account, err := a.verifyMastodonAccount(r.Context(), instance, token)
 	if err != nil {
 		a.render(w, r, "login.html", map[string]any{"Error": err.Error()})
 		return
@@ -180,7 +180,7 @@ func normalizeMastodonInstance(raw string) (*url.URL, error) {
 	if err != nil || !parsed.IsAbs() || parsed.Host == "" || parsed.User != nil {
 		return nil, errors.New("Mastodon instance must be a domain like mastodon.social")
 	}
-	if parsed.Scheme != "https" && !(parsed.Scheme == "http" && isLocalhost(parsed.Hostname())) {
+	if parsed.Scheme != "https" {
 		return nil, errors.New("Mastodon instance must use https")
 	}
 	parsed.Host = strings.ToLower(parsed.Host)
@@ -190,14 +190,14 @@ func normalizeMastodonInstance(raw string) (*url.URL, error) {
 	return parsed, nil
 }
 
-func registerMastodonOAuthApp(ctx context.Context, instance *url.URL, redirectURI, website string) (string, string, error) {
+func (a *App) registerMastodonOAuthApp(ctx context.Context, instance *url.URL, redirectURI, website string) (string, string, error) {
 	values := url.Values{}
 	values.Set("client_name", "igrec")
 	values.Set("redirect_uris", redirectURI)
 	values.Set("scopes", "read:accounts")
 	values.Set("website", website)
 	endpoint := instance.JoinPath("/api/v1/apps")
-	body, contentType, err := postMastodonForm(ctx, endpoint.String(), values, "")
+	body, contentType, err := a.postMastodonForm(ctx, endpoint.String(), values, "")
 	if err != nil {
 		return "", "", errors.New("could not register Mastodon OAuth app")
 	}
@@ -214,7 +214,7 @@ func registerMastodonOAuthApp(ctx context.Context, instance *url.URL, redirectUR
 	return payload.ClientID, payload.ClientSecret, nil
 }
 
-func exchangeMastodonOAuthCode(ctx context.Context, instance *url.URL, clientID, clientSecret, redirectURI, code string) (string, error) {
+func (a *App) exchangeMastodonOAuthCode(ctx context.Context, instance *url.URL, clientID, clientSecret, redirectURI, code string) (string, error) {
 	values := url.Values{}
 	values.Set("grant_type", "authorization_code")
 	values.Set("client_id", clientID)
@@ -223,7 +223,7 @@ func exchangeMastodonOAuthCode(ctx context.Context, instance *url.URL, clientID,
 	values.Set("code", code)
 	values.Set("scope", "read:accounts")
 	endpoint := instance.JoinPath("/oauth/token")
-	body, contentType, err := postMastodonForm(ctx, endpoint.String(), values, "")
+	body, contentType, err := a.postMastodonForm(ctx, endpoint.String(), values, "")
 	if err != nil {
 		return "", errors.New("could not verify Mastodon authorization code")
 	}
@@ -243,7 +243,7 @@ type mastodonAccount struct {
 	Acct string `json:"acct"`
 }
 
-func verifyMastodonAccount(ctx context.Context, instance *url.URL, token string) (mastodonAccount, error) {
+func (a *App) verifyMastodonAccount(ctx context.Context, instance *url.URL, token string) (mastodonAccount, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	endpoint := instance.JoinPath("/api/v1/accounts/verify_credentials")
@@ -253,7 +253,7 @@ func verifyMastodonAccount(ctx context.Context, instance *url.URL, token string)
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := a.outbound.Do(req)
 	if err != nil {
 		return mastodonAccount{}, errors.New("could not verify Mastodon account")
 	}
@@ -272,7 +272,7 @@ func verifyMastodonAccount(ctx context.Context, instance *url.URL, token string)
 	return account, nil
 }
 
-func postMastodonForm(ctx context.Context, endpoint string, values url.Values, bearer string) ([]byte, string, error) {
+func (a *App) postMastodonForm(ctx context.Context, endpoint string, values url.Values, bearer string) ([]byte, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(values.Encode()))
@@ -284,7 +284,7 @@ func postMastodonForm(ctx context.Context, endpoint string, values url.Values, b
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := a.outbound.Do(req)
 	if err != nil {
 		return nil, "", err
 	}

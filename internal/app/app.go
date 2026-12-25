@@ -38,6 +38,7 @@ type App struct {
 	templates      *template.Template
 	operatorEmails map[string]struct{}
 	limiter        *rateLimiter
+	outbound       *http.Client
 }
 
 func New(cfg Config, db *store.DB) http.Handler {
@@ -90,6 +91,7 @@ func NewAppForJobs(cfg Config, db *store.DB) *App {
 		templates:      parseTemplates(),
 		operatorEmails: make(map[string]struct{}),
 		limiter:        &rateLimiter{buckets: make(map[string]rateBucket)},
+		outbound:       NewOutboundClient(),
 	}
 	for _, email := range cfg.OperatorEmails {
 		normalized := strings.ToLower(strings.TrimSpace(email))

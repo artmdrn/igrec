@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
 )
@@ -284,14 +285,16 @@ func TestFollowingUserSendsPushNotificationOnce(t *testing.T) {
 		URL   string `json:"url"`
 		Tag   string `json:"tag"`
 	}
-	var delivered []payload
+	delivered := make(chan payload, 4)
+	responded := make(chan struct{})
 	original := sendBrowserPushNotification
 	sendBrowserPushNotification = func(message []byte, sub *webpush.Subscription, options *webpush.Options) (*http.Response, error) {
 		var got payload
 		if err := json.Unmarshal(message, &got); err != nil {
 			t.Fatalf("unmarshal push payload: %v", err)
 		}
-		delivered = append(delivered, got)
+		<-responded // a slow push service must not delay the follower
+		delivered <- got
 		return &http.Response{
 			StatusCode: http.StatusCreated,
 			Status:     "201 Created",
@@ -310,15 +313,14 @@ func TestFollowingUserSendsPushNotificationOnce(t *testing.T) {
 	reqFollow.AddCookie(csrf)
 	wFollow := httptest.NewRecorder()
 	a.friends(wFollow, reqFollow)
+	close(responded)
 
 	if wFollow.Code != http.StatusSeeOther {
 		t.Fatalf("expected follow redirect status %d, got %d", http.StatusSeeOther, wFollow.Code)
 	}
-	if len(delivered) != 1 {
-		t.Fatalf("expected one delivered push, got %#v", delivered)
-	}
-	if delivered[0].Title != "igrec" || delivered[0].Body != "@reader followed you" || delivered[0].URL != "/@reader" || delivered[0].Tag != "follow-reader" {
-		t.Fatalf("unexpected push payload %#v", delivered[0])
+	push := receivePush(t, delivered)
+	if push.Title != "igrec" || push.Body != "@reader followed you" || push.URL != "/@reader" || push.Tag != "follow-reader" {
+		t.Fatalf("unexpected push payload %#v", push)
 	}
 	if follows, err := a.db.UserFollows(follower.ID, followed.ID); err != nil || !follows {
 		t.Fatalf("expected stored follow, got follows=%v err=%v", follows, err)
@@ -334,8 +336,10 @@ func TestFollowingUserSendsPushNotificationOnce(t *testing.T) {
 	if wRepeat.Code != http.StatusSeeOther {
 		t.Fatalf("expected repeat follow redirect status %d, got %d", http.StatusSeeOther, wRepeat.Code)
 	}
-	if len(delivered) != 1 {
-		t.Fatalf("expected no duplicate push on repeat follow, got %#v", delivered)
+	select {
+	case extra := <-delivered:
+		t.Fatalf("expected no duplicate push on repeat follow, got %#v", extra)
+	case <-time.After(50 * time.Millisecond):
 	}
 }
 
@@ -370,14 +374,14 @@ func TestInviteJoinSendsPushNotificationToInviter(t *testing.T) {
 		URL   string `json:"url"`
 		Tag   string `json:"tag"`
 	}
-	var delivered []payload
+	delivered := make(chan payload, 4)
 	original := sendBrowserPushNotification
 	sendBrowserPushNotification = func(message []byte, sub *webpush.Subscription, options *webpush.Options) (*http.Response, error) {
 		var got payload
 		if err := json.Unmarshal(message, &got); err != nil {
 			t.Fatalf("unmarshal push payload: %v", err)
 		}
-		delivered = append(delivered, got)
+		delivered <- got
 		return &http.Response{
 			StatusCode: http.StatusCreated,
 			Status:     "201 Created",
@@ -403,11 +407,9 @@ func TestInviteJoinSendsPushNotificationToInviter(t *testing.T) {
 	if location := wJoin.Header().Get("Location"); location != "/write" {
 		t.Fatalf("expected join redirect to /write, got %q", location)
 	}
-	if len(delivered) != 1 {
-		t.Fatalf("expected one delivered push, got %#v", delivered)
-	}
-	if delivered[0].Title != "igrec" || delivered[0].Body != "@newfriend joined with your invite" || delivered[0].URL != "/@newfriend" || delivered[0].Tag != "invite-used-newfriend" {
-		t.Fatalf("unexpected push payload %#v", delivered[0])
+	push := receivePush(t, delivered)
+	if push.Title != "igrec" || push.Body != "@newfriend joined with your invite" || push.URL != "/@newfriend" || push.Tag != "invite-used-newfriend" {
+		t.Fatalf("unexpected push payload %#v", push)
 	}
 	joined, err := a.db.UserByUsername("newfriend")
 	if err != nil {
@@ -416,4 +418,15 @@ func TestInviteJoinSendsPushNotificationToInviter(t *testing.T) {
 	if follows, err := a.db.UserFollows(joined.ID, inviter.ID); err != nil || !follows {
 		t.Fatalf("expected joined user to follow inviter, got follows=%v err=%v", follows, err)
 	}
+}
+
+func receivePush[T any](t *testing.T, delivered <-chan T) T {
+	t.Helper()
+	select {
+	case push := <-delivered:
+		return push
+	case <-time.After(5 * time.Second):
+		t.Fatal("expected one delivered push")
+	}
+	panic("unreachable")
 }

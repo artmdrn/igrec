@@ -263,12 +263,10 @@ func TestStartAccountMigrationQueuesMoveAndRedirectsActor(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	oldClient := http.DefaultClient
-	http.DefaultClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	a.outbound = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		body := `{"id":"` + target + `","type":"Person","alsoKnownAs":["http://localhost:8080/ap/users/member"]}`
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
 	})}
-	t.Cleanup(func() { http.DefaultClient = oldClient })
 
 	if err := a.startAccountMigration(t.Context(), user); err != nil {
 		t.Fatal(err)
@@ -325,12 +323,10 @@ func TestStartAccountMigrationRequiresAlias(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	oldClient := http.DefaultClient
-	http.DefaultClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	a.outbound = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		body := `{"id":"` + target + `","type":"Person"}`
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
 	})}
-	t.Cleanup(func() { http.DefaultClient = oldClient })
 
 	err = a.startAccountMigration(t.Context(), user)
 	if err == nil || !strings.Contains(err.Error(), "must first list this igrec account as an alias") {
@@ -353,15 +349,13 @@ func TestActivityPubInboxMoveUpdatesFollower(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	oldClient := http.DefaultClient
-	http.DefaultClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	a.outbound = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.URL.String() != newActor {
 			t.Fatalf("expected target actor fetch %q, got %q", newActor, req.URL.String())
 		}
 		body := `{"id":"` + newActor + `","type":"Person","inbox":"https://new.example/inbox","alsoKnownAs":["` + oldActor + `"]}`
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
 	})}
-	t.Cleanup(func() { http.DefaultClient = oldClient })
 
 	body := `{"type":"Move","actor":"` + oldActor + `","object":"` + oldActor + `","target":"` + newActor + `"}`
 	req := httptest.NewRequest(http.MethodPost, "/ap/users/member/inbox", strings.NewReader(body))
@@ -391,12 +385,10 @@ func TestActivityPubInboxMoveRequiresAlias(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	oldClient := http.DefaultClient
-	http.DefaultClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	a.outbound = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		body := `{"id":"` + newActor + `","type":"Person","inbox":"https://new.example/inbox"}`
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
 	})}
-	t.Cleanup(func() { http.DefaultClient = oldClient })
 
 	body := `{"type":"Move","actor":"` + oldActor + `","object":"` + oldActor + `","target":"` + newActor + `"}`
 	req := httptest.NewRequest(http.MethodPost, "/ap/users/member/inbox", strings.NewReader(body))

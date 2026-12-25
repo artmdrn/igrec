@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -181,7 +180,7 @@ func (a *App) acceptActivityPubFollow(w http.ResponseWriter, r *http.Request, us
 		http.Error(w, "unsupported follow", http.StatusBadRequest)
 		return
 	}
-	remote, err := fetchRemoteActor(r.Context(), activity.Actor)
+	remote, err := a.fetchRemoteActor(r.Context(), activity.Actor)
 	if err != nil {
 		http.Error(w, "remote actor unavailable", http.StatusBadGateway)
 		return
@@ -244,7 +243,7 @@ func (a *App) moveActivityPubFollower(w http.ResponseWriter, r *http.Request, us
 		http.Error(w, "unsupported move", http.StatusBadRequest)
 		return
 	}
-	remote, err := fetchRemoteActor(r.Context(), newActor)
+	remote, err := a.fetchRemoteActor(r.Context(), newActor)
 	if err != nil {
 		http.Error(w, "move target unavailable", http.StatusBadGateway)
 		return
@@ -313,7 +312,7 @@ func (a *App) deliverRecentPostsToInbox(user store.User, inbox string, limit int
 
 func (a *App) startAccountMigration(ctx context.Context, user store.User) error {
 	oldActor := activitypubActorID(a.cfg.BaseURL, user.Username)
-	targetActor, remote, err := resolveMigrationActor(ctx, user.MigrationTarget)
+	targetActor, remote, err := a.resolveMigrationActor(ctx, user.MigrationTarget)
 	if err != nil {
 		return fmt.Errorf("migration target could not be verified: %w", err)
 	}
@@ -445,8 +444,7 @@ func (a *App) deliverActivityBytes(user store.User, inbox string, raw []byte) er
 	if err := signActivityPubRequest(req, key, activitypubActorID(a.cfg.BaseURL, user.Username)+"#main-key"); err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 12 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := a.outbound.Do(req)
 	if err != nil {
 		return err
 	}
@@ -516,7 +514,7 @@ func signActivityPubRequest(req *http.Request, key *rsa.PrivateKey, keyID string
 	return nil
 }
 
-func fetchRemoteActor(ctx context.Context, actorURL string) (remoteActor, error) {
+func (a *App) fetchRemoteActor(ctx context.Context, actorURL string) (remoteActor, error) {
 	if !safeRemoteURL(actorURL) {
 		return remoteActor{}, errors.New("unsafe actor url")
 	}
@@ -527,7 +525,7 @@ func fetchRemoteActor(ctx context.Context, actorURL string) (remoteActor, error)
 		return remoteActor{}, err
 	}
 	req.Header.Set("Accept", `application/activity+json, application/ld+json; profile="https://www.w3.org/ns/activitystreams"`)
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := a.outbound.Do(req)
 	if err != nil {
 		return remoteActor{}, err
 	}
@@ -542,7 +540,7 @@ func fetchRemoteActor(ctx context.Context, actorURL string) (remoteActor, error)
 	return actor, nil
 }
 
-func resolveMigrationActor(ctx context.Context, target string) (string, remoteActor, error) {
+func (a *App) resolveMigrationActor(ctx context.Context, target string) (string, remoteActor, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
@@ -561,7 +559,7 @@ func resolveMigrationActor(ctx context.Context, target string) (string, remoteAc
 			return "", remoteActor{}, err
 		}
 		req.Header.Set("Accept", "application/jrd+json")
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := a.outbound.Do(req)
 		if err != nil {
 			return "", remoteActor{}, err
 		}
@@ -584,7 +582,7 @@ func resolveMigrationActor(ctx context.Context, target string) (string, remoteAc
 			return "", remoteActor{}, errors.New("webfinger has no ActivityPub actor")
 		}
 	}
-	remote, err := fetchRemoteActor(ctx, actorURL)
+	remote, err := a.fetchRemoteActor(ctx, actorURL)
 	if err != nil {
 		return "", remoteActor{}, err
 	}
@@ -594,19 +592,11 @@ func resolveMigrationActor(ctx context.Context, target string) (string, remoteAc
 	return actorURL, remote, nil
 }
 
+// safeRemoteURL rejects malformed and unencrypted URLs early. Which addresses
+// may be reached is decided by the outbound client when it dials.
 func safeRemoteURL(raw string) bool {
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return false
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		return !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsUnspecified()
-	}
-	return true
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil
 }
 
 func sameActivityPubObject(value any, expected string) bool {

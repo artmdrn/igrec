@@ -39,7 +39,7 @@ func (a *App) indieAuthStart(w http.ResponseWriter, r *http.Request) {
 		a.render(w, r, "login.html", a.withCSRF(w, r, map[string]any{"Error": err.Error(), "Me": r.FormValue("me"), "Next": safeNext(r.FormValue("next"))}))
 		return
 	}
-	endpoint, err := discoverIndieAuthEndpoint(r.Context(), me)
+	endpoint, err := a.discoverIndieAuthEndpoint(r.Context(), me)
 	if err != nil {
 		a.render(w, r, "login.html", a.withCSRF(w, r, map[string]any{"Error": err.Error(), "Me": me, "Next": safeNext(r.FormValue("next"))}))
 		return
@@ -97,7 +97,7 @@ func (a *App) indieAuthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	endpoint, err := url.Parse(endpointCookie.Value)
-	if err != nil || endpoint.Scheme == "" || endpoint.Host == "" || endpoint.User != nil || (endpoint.Scheme != "https" && !(endpoint.Scheme == "http" && isLocalhost(endpoint.Hostname()))) {
+	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" || endpoint.User != nil {
 		a.render(w, r, "login.html", map[string]any{"Error": "IndieAuth session is invalid or expired"})
 		return
 	}
@@ -106,7 +106,7 @@ func (a *App) indieAuthCallback(w http.ResponseWriter, r *http.Request) {
 		a.render(w, r, "login.html", map[string]any{"Error": "IndieAuth response did not include a code"})
 		return
 	}
-	me, err := exchangeIndieAuthCode(r.Context(), endpoint.String(), strings.TrimRight(a.cfg.BaseURL, "/")+"/auth/indieauth/callback", code)
+	me, err := a.exchangeIndieAuthCode(r.Context(), endpoint.String(), strings.TrimRight(a.cfg.BaseURL, "/")+"/auth/indieauth/callback", code)
 	if err != nil {
 		a.render(w, r, "login.html", map[string]any{"Error": err.Error()})
 		return
@@ -154,13 +154,13 @@ func normalizeIndieAuthMe(raw string) (*url.URL, error) {
 	if parsed.Path == "" {
 		parsed.Path = "/"
 	}
-	if parsed.Scheme != "https" && !(parsed.Scheme == "http" && isLocalhost(parsed.Hostname())) {
+	if parsed.Scheme != "https" {
 		return nil, errors.New("domain must use https")
 	}
 	return parsed, nil
 }
 
-func discoverIndieAuthEndpoint(ctx context.Context, me *url.URL) (*url.URL, error) {
+func (a *App) discoverIndieAuthEndpoint(ctx context.Context, me *url.URL) (*url.URL, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, me.String(), nil)
@@ -168,7 +168,7 @@ func discoverIndieAuthEndpoint(ctx context.Context, me *url.URL) (*url.URL, erro
 		return nil, err
 	}
 	req.Header.Set("Accept", "text/html, application/xhtml+xml")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := a.outbound.Do(req)
 	if err != nil {
 		return nil, errors.New("could not fetch domain for IndieAuth discovery")
 	}
@@ -254,7 +254,7 @@ func resolveEndpoint(raw string, base *url.URL) *url.URL {
 		return nil
 	}
 	resolved := base.ResolveReference(parsed)
-	if resolved.Scheme != "https" && !(resolved.Scheme == "http" && isLocalhost(resolved.Hostname())) {
+	if resolved.Scheme != "https" {
 		return nil
 	}
 	if resolved.Host == "" || resolved.User != nil {
@@ -263,7 +263,7 @@ func resolveEndpoint(raw string, base *url.URL) *url.URL {
 	return resolved
 }
 
-func exchangeIndieAuthCode(ctx context.Context, endpoint, redirectURI, code string) (string, error) {
+func (a *App) exchangeIndieAuthCode(ctx context.Context, endpoint, redirectURI, code string) (string, error) {
 	values := url.Values{}
 	values.Set("grant_type", "authorization_code")
 	values.Set("code", code)
@@ -278,7 +278,7 @@ func exchangeIndieAuthCode(ctx context.Context, endpoint, redirectURI, code stri
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json, application/x-www-form-urlencoded")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := a.outbound.Do(req)
 	if err != nil {
 		return "", errors.New("could not verify IndieAuth code")
 	}
@@ -311,8 +311,4 @@ func parseIndieAuthResponseMe(contentType string, body []byte) string {
 		return values.Get("me")
 	}
 	return ""
-}
-
-func isLocalhost(host string) bool {
-	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }

@@ -11,8 +11,7 @@ import (
 
 func TestMastodonStartRegistersAppAndRedirects(t *testing.T) {
 	a := testApp(t)
-	oldClient := http.DefaultClient
-	http.DefaultClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	a.outbound = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.Method != http.MethodPost || req.URL.String() != "https://mastodon.example/api/v1/apps" {
 			t.Fatalf("unexpected app registration request %s %s", req.Method, req.URL.String())
 		}
@@ -32,7 +31,6 @@ func TestMastodonStartRegistersAppAndRedirects(t *testing.T) {
 		}
 		return textResponse(200, `{"client_id":"client-id","client_secret":"client-secret"}`, http.Header{"Content-Type": {"application/json"}}), nil
 	})}
-	t.Cleanup(func() { http.DefaultClient = oldClient })
 
 	start := postMastodonStart(t, a, "mastodon.example", "/friends")
 	location, err := url.Parse(start.Header.Get("Location"))
@@ -65,9 +63,7 @@ func TestMastodonCallbackStartsSessionForLinkedIdentity(t *testing.T) {
 	if err := a.db.LinkAuthIdentity(user.ID, "mastodon", "alice@mastodon.example"); err != nil {
 		t.Fatal(err)
 	}
-	oldClient := http.DefaultClient
-	http.DefaultClient = &http.Client{Transport: mastodonOAuthTransport(t, "alice")}
-	t.Cleanup(func() { http.DefaultClient = oldClient })
+	a.outbound = &http.Client{Transport: mastodonOAuthTransport(t, "alice")}
 
 	start := postMastodonStart(t, a, "mastodon.example", "/friends")
 	location, err := url.Parse(start.Header.Get("Location"))
@@ -110,9 +106,7 @@ func TestMastodonCallbackLinksLegacyFediverseHandle(t *testing.T) {
 	if err := a.db.UpdateSettingsProfile(user.ID, "smart", true, "@alice@mastodon.example", "", nil); err != nil {
 		t.Fatal(err)
 	}
-	oldClient := http.DefaultClient
-	http.DefaultClient = &http.Client{Transport: mastodonOAuthTransport(t, "alice")}
-	t.Cleanup(func() { http.DefaultClient = oldClient })
+	a.outbound = &http.Client{Transport: mastodonOAuthTransport(t, "alice")}
 
 	start := postMastodonStart(t, a, "mastodon.example", "/write")
 	location, err := url.Parse(start.Header.Get("Location"))
@@ -141,9 +135,7 @@ func TestMastodonCallbackLinksLegacyFediverseHandle(t *testing.T) {
 
 func TestMastodonCallbackRejectsUnknownAccount(t *testing.T) {
 	a := testApp(t)
-	oldClient := http.DefaultClient
-	http.DefaultClient = &http.Client{Transport: mastodonOAuthTransport(t, "unknown")}
-	t.Cleanup(func() { http.DefaultClient = oldClient })
+	a.outbound = &http.Client{Transport: mastodonOAuthTransport(t, "unknown")}
 
 	start := postMastodonStart(t, a, "mastodon.example", "/write")
 	location, err := url.Parse(start.Header.Get("Location"))

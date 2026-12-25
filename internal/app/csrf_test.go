@@ -32,6 +32,7 @@ func testApp(t *testing.T) *App {
 		templates:      parseTemplates(),
 		operatorEmails: map[string]struct{}{},
 		limiter:        &rateLimiter{buckets: make(map[string]rateBucket)},
+		outbound:       NewOutboundClient(),
 	}
 }
 

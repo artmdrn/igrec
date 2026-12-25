@@ -83,6 +83,9 @@ func validatePushSubscription(endpoint, p256dh, auth string) error {
 	if len(endpoint) > 2000 {
 		return errors.New("endpoint is too long")
 	}
+	if !safeRemoteURL(endpoint) {
+		return errors.New("endpoint must be an https URL")
+	}
 	if p256dh == "" || auth == "" {
 		return errors.New("push keys are required")
 	}

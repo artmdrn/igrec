@@ -11,14 +11,12 @@ import (
 
 func TestIndieAuthStartDiscoversEndpointAndRedirects(t *testing.T) {
 	a := testApp(t)
-	oldClient := http.DefaultClient
-	http.DefaultClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	a.outbound = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.Method != http.MethodGet || req.URL.String() != "https://example.com/" {
 			t.Fatalf("unexpected discovery request %s %s", req.Method, req.URL.String())
 		}
 		return textResponse(200, "ok", http.Header{"Link": {`</auth>; rel="authorization_endpoint"`}}), nil
 	})}
-	t.Cleanup(func() { http.DefaultClient = oldClient })
 
 	csrf := "csrf-token"
 	form := url.Values{}
@@ -58,8 +56,7 @@ func TestIndieAuthStartDiscoversEndpointAndRedirects(t *testing.T) {
 
 func TestIndieAuthCallbackStartsSessionForVerifiedDomain(t *testing.T) {
 	a := testApp(t)
-	oldClient := http.DefaultClient
-	http.DefaultClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	a.outbound = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		switch req.Method {
 		case http.MethodGet:
 			if req.URL.String() != "https://example.com/" {
@@ -87,7 +84,6 @@ func TestIndieAuthCallbackStartsSessionForVerifiedDomain(t *testing.T) {
 		}
 		return nil, nil
 	})}
-	t.Cleanup(func() { http.DefaultClient = oldClient })
 
 	user, err := a.db.CreateUser("domainuser", "domain@example.com")
 	if err != nil {
@@ -131,14 +127,12 @@ func TestIndieAuthCallbackStartsSessionForVerifiedDomain(t *testing.T) {
 
 func TestIndieAuthCallbackRejectsUnknownDomain(t *testing.T) {
 	a := testApp(t)
-	oldClient := http.DefaultClient
-	http.DefaultClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	a.outbound = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.Method == http.MethodPost {
 			return textResponse(200, "me="+url.QueryEscape("https://unknown.example/profile"), http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}), nil
 		}
 		return textResponse(200, "ok", http.Header{"Link": {`</auth>; rel="authorization_endpoint"`}}), nil
 	})}
-	t.Cleanup(func() { http.DefaultClient = oldClient })
 
 	start := postIndieAuthStart(t, a, "https://unknown.example", "/write")
 	location, err := url.Parse(start.Header.Get("Location"))

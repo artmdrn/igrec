@@ -68,6 +68,7 @@ func (a *App) sendPushToUser(userID int64, msg pushMessage) error {
 		return err
 	}
 	options := &webpush.Options{
+		HTTPClient:      a.outbound,
 		Subscriber:      pushSubscriber(a.cfg),
 		TTL:             300,
 		Topic:           msg.Tag,

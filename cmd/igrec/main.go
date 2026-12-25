@@ -66,7 +66,7 @@ func main() {
 			if err != nil {
 				log.Fatal(err)
 			}
-			pushUsers, pushDeliveries, err := sendDailyPushes(cfg, db, nil)
+			pushUsers, pushDeliveries, err := sendDailyPushes(cfg, db, app.NewOutboundClient())
 			if err != nil {
 				log.Fatal(err)
 			}
