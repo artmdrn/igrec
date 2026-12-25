@@ -46,7 +46,7 @@ func New(cfg Config, db *store.DB) http.Handler {
 
 	mux := http.NewServeMux()
 	mux.Handle("/static/", staticHandler())
-	mux.Handle("/uploads/", http.StripPrefix("/uploads/", http.FileServer(http.Dir(cfg.UploadDir))))
+	mux.HandleFunc("/uploads/", app.upload)
 	mux.HandleFunc("/service-worker.js", app.serviceWorker)
 	mux.HandleFunc("/", app.route)
 	mux.HandleFunc("/healthz", app.healthz)

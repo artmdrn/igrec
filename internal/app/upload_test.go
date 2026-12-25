@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"hash/crc32"
 	"image"
 	"image/color"
@@ -10,11 +11,16 @@ import (
 	"image/jpeg"
 	"image/png"
 	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	"igrec.net/igrec/internal/store"
 )
 
 func TestSaveUploadedImageRejectsUnsupportedType(t *testing.T) {
@@ -118,5 +124,84 @@ func TestUploadTurnsAndShrinksPhonePhotos(t *testing.T) {
 	bottom, _, _, _ := stored.At(480, 1340).RGBA()
 	if top>>8 < 200 || bottom>>8 > 50 {
 		t.Fatalf("expected the red left half on top, got red %d on top and %d below", top>>8, bottom>>8)
+	}
+}
+
+func TestUploadsAreNotListed(t *testing.T) {
+	a := testApp(t)
+	a.cfg.UploadDir = t.TempDir()
+	if err := os.Mkdir(filepath.Join(a.cfg.UploadDir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"photo.jpg", ".hidden", "sub/inner.jpg"} {
+		if err := os.WriteFile(filepath.Join(a.cfg.UploadDir, name), []byte("photo"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := New(a.cfg, a.db)
+	for path, want := range map[string]int{
+		"/uploads/photo.jpg":             http.StatusOK,
+		"/uploads/":                      http.StatusNotFound,
+		"/uploads/sub":                   http.StatusNotFound,
+		"/uploads/sub/":                  http.StatusNotFound,
+		"/uploads/.hidden":               http.StatusNotFound,
+		"/uploads/missing.jpg":           http.StatusNotFound,
+		"/uploads/%2e%2e%2figrec.db":     http.StatusNotFound,
+		"/uploads/..%2f..%2f..%2fpasswd": http.StatusNotFound,
+	} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != want || strings.Contains(w.Body.String(), "href") {
+			t.Errorf("%s: status %d, want %d: %s", path, w.Code, want, w.Body.String())
+		}
+	}
+}
+
+func TestDeletingAnAccountDeletesItsPhotos(t *testing.T) {
+	a := testApp(t)
+	a.cfg.UploadDir = t.TempDir()
+	photos := map[string]string{"leaver": "/uploads/leaver.jpg", "stayer": "/uploads/stayer.jpg"}
+	var leaver store.User
+	for name, photo := range photos {
+		user, err := a.db.CreateUser(name, name+"@example.com")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(a.cfg.UploadDir, filepath.Base(photo)), []byte("photo"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.db.CreatePost(user.ID, "sea", &photo); err != nil {
+			t.Fatal(err)
+		}
+		if name == "leaver" {
+			leaver = user
+		}
+	}
+	missing := "/uploads/already-gone.jpg"
+	if _, err := a.db.CreatePost(leaver.ID, "gone", &missing); err != nil {
+		t.Fatal(err)
+	}
+	token, hash, err := newToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.db.CreateSession(hash, leaver.ID, farFuture()); err != nil {
+		t.Fatal(err)
+	}
+	form := url.Values{csrfField: {"t"}, "action": {"delete-account"}, "confirm_username": {"leaver"}}
+	req := httptest.NewRequest(http.MethodPost, "/settings", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(&http.Cookie{Name: csrfCookie, Value: "t"})
+	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: token})
+	w := httptest.NewRecorder()
+	a.settings(w, req)
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(a.cfg.UploadDir, "leaver.jpg")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the photo of the deleted account is still there, err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(a.cfg.UploadDir, "stayer.jpg")); err != nil {
+		t.Errorf("another account lost its photo: %v", err)
 	}
 }

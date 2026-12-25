@@ -1280,6 +1280,7 @@ func (db *DB) DeleteUser(userID int64) error {
 		`delete from rel_me_links where user_id = ?`,
 		`delete from user_follows where follower_user_id = ? or followed_user_id = ?`,
 		`delete from daily_email_sends where user_id = ?`,
+		`delete from daily_push_sends where user_id = ?`,
 		`delete from email_unsubscribe_tokens where user_id = ?`,
 		`delete from invite_grants where user_id = ?`,
 		`delete from invites where inviter_id = ?`,

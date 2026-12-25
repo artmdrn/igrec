@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/jpeg"
 	"io"
+	"log"
 	"math"
 	"mime/multipart"
 	"net/http"
@@ -42,6 +43,40 @@ func (a *App) saveUploadedImage(file io.Reader, header *multipart.FileHeader) (s
 		return "", errors.New("image must be 8MB or smaller")
 	}
 	return a.storeImageBytes(raw)
+}
+
+// upload serves one stored image. Directories are not listed: photos are found
+// through the posts that show them.
+func (a *App) upload(w http.ResponseWriter, r *http.Request) {
+	path, ok := a.uploadPath(r.URL.Path)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		http.NotFound(w, r)
+		return
+	}
+	http.ServeFile(w, r, path)
+}
+
+// uploadPath maps the URL of a stored image to its file.
+func (a *App) uploadPath(imageURL string) (string, bool) {
+	name, ok := strings.CutPrefix(imageURL, "/uploads/")
+	if !ok || name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
+		return "", false
+	}
+	return filepath.Join(a.cfg.UploadDir, name), true
+}
+
+func (a *App) deleteUploads(posts []store.Post) {
+	for _, post := range posts {
+		if path, ok := a.uploadPath(post.ImageURL.String); ok {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				log.Printf("delete upload failed post=%d err=%v", post.ID, err)
+			}
+		}
+	}
 }
 
 func (a *App) storeImageBytes(raw []byte) (string, error) {
@@ -326,14 +361,10 @@ type palette struct {
 }
 
 func (a *App) imagePalette(imageURL string) (palette, bool) {
-	if !strings.HasPrefix(imageURL, "/uploads/") {
+	path, ok := a.uploadPath(imageURL)
+	if !ok {
 		return palette{}, false
 	}
-	filename := filepath.Base(imageURL)
-	if filename == "." || filename == "/" || filename == "" {
-		return palette{}, false
-	}
-	path := filepath.Join(a.cfg.UploadDir, filename)
 	f, err := os.Open(path)
 	if err != nil {
 		return palette{}, false
@@ -352,14 +383,10 @@ func (a *App) imagePalette(imageURL string) (palette, bool) {
 }
 
 func (a *App) imageDimensions(imageURL string) (int, int, bool) {
-	if !strings.HasPrefix(imageURL, "/uploads/") {
+	path, ok := a.uploadPath(imageURL)
+	if !ok {
 		return 0, 0, false
 	}
-	filename := filepath.Base(imageURL)
-	if filename == "." || filename == "/" || filename == "" {
-		return 0, 0, false
-	}
-	path := filepath.Join(a.cfg.UploadDir, filename)
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, 0, false
