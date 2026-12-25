@@ -45,6 +45,8 @@ func (a *App) withRequestLogging(next http.Handler) http.Handler {
 	})
 }
 
+const contentSecurityPolicy = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -52,7 +54,7 @@ func securityHeaders(next http.Handler) http.Handler {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		h.Set("Permissions-Policy", "camera=(self), microphone=(), geolocation=()")
-		h.Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", contentSecurityPolicy)
 		next.ServeHTTP(w, r)
 	})
 }
@@ -80,6 +82,14 @@ func (a *App) render(w http.ResponseWriter, r *http.Request, name string, data a
 	if err := a.templates.ExecuteTemplate(w, name, data); err != nil && !errors.Is(err, http.ErrHandlerTimeout) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
+}
+
+// renderLogin renders the login page, always with working forms. Browsers apply
+// form-action to redirects after a submit too, and the Mastodon and IndieAuth
+// forms redirect to the server the person named, so this page allows https.
+func (a *App) renderLogin(w http.ResponseWriter, r *http.Request, data map[string]any) {
+	w.Header().Set("Content-Security-Policy", contentSecurityPolicy+" https:")
+	a.render(w, r, "login.html", a.withCSRF(w, r, data))
 }
 
 func (a *App) allowRate(key string, limit int, window time.Duration) bool {

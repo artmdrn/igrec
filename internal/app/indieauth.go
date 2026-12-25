@@ -36,12 +36,12 @@ func (a *App) indieAuthStart(w http.ResponseWriter, r *http.Request) {
 
 	me, err := normalizeIndieAuthMe(r.FormValue("me"))
 	if err != nil {
-		a.render(w, r, "login.html", a.withCSRF(w, r, map[string]any{"Error": err.Error(), "Me": r.FormValue("me"), "Next": safeNext(r.FormValue("next"))}))
+		a.renderLogin(w, r, map[string]any{"Error": err.Error(), "Me": r.FormValue("me"), "Next": safeNext(r.FormValue("next"))})
 		return
 	}
 	endpoint, err := a.discoverIndieAuthEndpoint(r.Context(), me)
 	if err != nil {
-		a.render(w, r, "login.html", a.withCSRF(w, r, map[string]any{"Error": err.Error(), "Me": me, "Next": safeNext(r.FormValue("next"))}))
+		a.renderLogin(w, r, map[string]any{"Error": err.Error(), "Me": me, "Next": safeNext(r.FormValue("next"))})
 		return
 	}
 	state, _, err := newToken()
@@ -84,36 +84,36 @@ func (a *App) indieAuthCallback(w http.ResponseWriter, r *http.Request) {
 
 	stateCookie, err := r.Cookie(indieAuthStateCookie)
 	if err != nil || stateCookie.Value == "" || r.URL.Query().Get("state") == "" || stateCookie.Value != r.URL.Query().Get("state") {
-		a.render(w, r, "login.html", map[string]any{"Error": "IndieAuth session is invalid or expired"})
+		a.renderLogin(w, r, map[string]any{"Error": "IndieAuth session is invalid or expired"})
 		return
 	}
 	if authErr := strings.TrimSpace(r.URL.Query().Get("error")); authErr != "" {
-		a.render(w, r, "login.html", map[string]any{"Error": "IndieAuth failed: " + authErr})
+		a.renderLogin(w, r, map[string]any{"Error": "IndieAuth failed: " + authErr})
 		return
 	}
 	endpointCookie, err := r.Cookie(indieAuthEndpointCookie)
 	if err != nil || endpointCookie.Value == "" {
-		a.render(w, r, "login.html", map[string]any{"Error": "IndieAuth session is invalid or expired"})
+		a.renderLogin(w, r, map[string]any{"Error": "IndieAuth session is invalid or expired"})
 		return
 	}
 	endpoint, err := url.Parse(endpointCookie.Value)
 	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" || endpoint.User != nil {
-		a.render(w, r, "login.html", map[string]any{"Error": "IndieAuth session is invalid or expired"})
+		a.renderLogin(w, r, map[string]any{"Error": "IndieAuth session is invalid or expired"})
 		return
 	}
 	code := strings.TrimSpace(r.URL.Query().Get("code"))
 	if code == "" {
-		a.render(w, r, "login.html", map[string]any{"Error": "IndieAuth response did not include a code"})
+		a.renderLogin(w, r, map[string]any{"Error": "IndieAuth response did not include a code"})
 		return
 	}
 	me, err := a.exchangeIndieAuthCode(r.Context(), endpoint.String(), strings.TrimRight(a.cfg.BaseURL, "/")+"/auth/indieauth/callback", code)
 	if err != nil {
-		a.render(w, r, "login.html", map[string]any{"Error": err.Error()})
+		a.renderLogin(w, r, map[string]any{"Error": err.Error()})
 		return
 	}
 	verified, err := normalizeIndieAuthMe(me)
 	if err != nil {
-		a.render(w, r, "login.html", map[string]any{"Error": "IndieAuth returned an invalid profile URL"})
+		a.renderLogin(w, r, map[string]any{"Error": "IndieAuth returned an invalid profile URL"})
 		return
 	}
 	user, err := a.db.UserByAuthIdentity("indieauth_domain", verified.Host)
@@ -121,7 +121,7 @@ func (a *App) indieAuthCallback(w http.ResponseWriter, r *http.Request) {
 		user, err = a.db.UserByDomain(verified.Host)
 	}
 	if err != nil {
-		a.render(w, r, "login.html", map[string]any{"Error": "no igrec account is linked to " + verified.Host})
+		a.renderLogin(w, r, map[string]any{"Error": "no igrec account is linked to " + verified.Host})
 		return
 	}
 	if err := a.startSession(w, user.ID); err != nil {

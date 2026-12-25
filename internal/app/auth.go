@@ -90,7 +90,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, safeNext(r.URL.Query().Get("next")), http.StatusSeeOther)
 			return
 		}
-		a.render(w, r, "login.html", a.withCSRF(w, r, map[string]any{"Next": r.URL.Query().Get("next")}))
+		a.renderLogin(w, r, map[string]any{"Next": r.URL.Query().Get("next")})
 	case http.MethodPost:
 		if !a.validCSRF(r) {
 			http.Error(w, "forbidden", http.StatusForbidden)
@@ -108,7 +108,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		next := safeNext(r.FormValue("next"))
 		user, err := a.db.UserByEmail(email)
 		if err != nil {
-			a.render(w, r, "login.html", a.withCSRF(w, r, map[string]any{"Error": "no account uses that email yet", "Email": email, "Next": next}))
+			a.renderLogin(w, r, map[string]any{"Error": "no account uses that email yet", "Email": email, "Next": next})
 			return
 		}
 		token, tokenHash, err := newToken()
@@ -124,7 +124,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 		body := "sign in to igrec:\n\n" + link + "\n\nthis link expires in 20 minutes.\n"
 		err = (emailpkg.Resend{APIKey: a.cfg.ResendAPIKey, From: a.cfg.LoginEmailFrom}).SendPlain(user.Email, "igrec sign in", body)
 		if err != nil {
-			a.render(w, r, "login.html", a.withCSRF(w, r, map[string]any{"Error": err.Error(), "Email": email, "Next": next}))
+			a.renderLogin(w, r, map[string]any{"Error": err.Error(), "Email": email, "Next": next})
 			return
 		}
 		a.render(w, r, "login_sent.html", map[string]any{"Email": email})
@@ -145,7 +145,7 @@ func (a *App) magic(w http.ResponseWriter, r *http.Request) {
 	}
 	user, err := a.db.UseLoginToken(hashToken(token))
 	if err != nil {
-		a.render(w, r, "login.html", map[string]any{"Error": "login link is invalid or expired"})
+		a.renderLogin(w, r, map[string]any{"Error": "login link is invalid or expired"})
 		return
 	}
 	if err := a.startSession(w, user.ID); err != nil {

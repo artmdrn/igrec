@@ -33,13 +33,13 @@ func (a *App) mastodonStart(w http.ResponseWriter, r *http.Request) {
 	}
 	instance, err := normalizeMastodonInstance(r.FormValue("instance"))
 	if err != nil {
-		a.render(w, r, "login.html", a.withCSRF(w, r, map[string]any{"Error": err.Error(), "MastodonInstance": r.FormValue("instance"), "Next": safeNext(r.FormValue("next"))}))
+		a.renderLogin(w, r, map[string]any{"Error": err.Error(), "MastodonInstance": r.FormValue("instance"), "Next": safeNext(r.FormValue("next"))})
 		return
 	}
 	redirectURI := strings.TrimRight(a.cfg.BaseURL, "/") + "/auth/mastodon/callback"
 	clientID, clientSecret, err := a.registerMastodonOAuthApp(r.Context(), instance, redirectURI, strings.TrimRight(a.cfg.BaseURL, "/")+"/")
 	if err != nil {
-		a.render(w, r, "login.html", a.withCSRF(w, r, map[string]any{"Error": err.Error(), "MastodonInstance": instance.Host, "Next": safeNext(r.FormValue("next"))}))
+		a.renderLogin(w, r, map[string]any{"Error": err.Error(), "MastodonInstance": instance.Host, "Next": safeNext(r.FormValue("next"))})
 		return
 	}
 	state, _, err := newToken()
@@ -87,48 +87,48 @@ func (a *App) mastodonCallback(w http.ResponseWriter, r *http.Request) {
 	clearMastodonOAuthCookies(w, a.secureCookies())
 
 	if stateErr != nil || stateCookie.Value == "" || r.URL.Query().Get("state") == "" || stateCookie.Value != r.URL.Query().Get("state") {
-		a.render(w, r, "login.html", map[string]any{"Error": "Mastodon login session is invalid or expired"})
+		a.renderLogin(w, r, map[string]any{"Error": "Mastodon login session is invalid or expired"})
 		return
 	}
 	if authErr := strings.TrimSpace(r.URL.Query().Get("error")); authErr != "" {
-		a.render(w, r, "login.html", map[string]any{"Error": "Mastodon login failed: " + authErr})
+		a.renderLogin(w, r, map[string]any{"Error": "Mastodon login failed: " + authErr})
 		return
 	}
 	if instanceErr != nil || clientIDErr != nil || clientSecretErr != nil || instanceCookie.Value == "" || clientIDCookie.Value == "" || clientSecretCookie.Value == "" {
-		a.render(w, r, "login.html", map[string]any{"Error": "Mastodon login session is invalid or expired"})
+		a.renderLogin(w, r, map[string]any{"Error": "Mastodon login session is invalid or expired"})
 		return
 	}
 	clientID, clientIDOK := decodeOAuthCookieValue(clientIDCookie.Value)
 	clientSecret, clientSecretOK := decodeOAuthCookieValue(clientSecretCookie.Value)
 	if !clientIDOK || !clientSecretOK {
-		a.render(w, r, "login.html", map[string]any{"Error": "Mastodon login session is invalid or expired"})
+		a.renderLogin(w, r, map[string]any{"Error": "Mastodon login session is invalid or expired"})
 		return
 	}
 	instance, err := normalizeMastodonInstance(instanceCookie.Value)
 	if err != nil {
-		a.render(w, r, "login.html", map[string]any{"Error": "Mastodon login session is invalid or expired"})
+		a.renderLogin(w, r, map[string]any{"Error": "Mastodon login session is invalid or expired"})
 		return
 	}
 	code := strings.TrimSpace(r.URL.Query().Get("code"))
 	if code == "" {
-		a.render(w, r, "login.html", map[string]any{"Error": "Mastodon did not return an authorization code"})
+		a.renderLogin(w, r, map[string]any{"Error": "Mastodon did not return an authorization code"})
 		return
 	}
 
 	redirectURI := strings.TrimRight(a.cfg.BaseURL, "/") + "/auth/mastodon/callback"
 	token, err := a.exchangeMastodonOAuthCode(r.Context(), instance, clientID, clientSecret, redirectURI, code)
 	if err != nil {
-		a.render(w, r, "login.html", map[string]any{"Error": err.Error()})
+		a.renderLogin(w, r, map[string]any{"Error": err.Error()})
 		return
 	}
 	account, err := a.verifyMastodonAccount(r.Context(), instance, token)
 	if err != nil {
-		a.render(w, r, "login.html", map[string]any{"Error": err.Error()})
+		a.renderLogin(w, r, map[string]any{"Error": err.Error()})
 		return
 	}
 	subject, err := mastodonIdentitySubject(account.Acct, instance.Hostname())
 	if err != nil {
-		a.render(w, r, "login.html", map[string]any{"Error": "Mastodon returned an invalid account"})
+		a.renderLogin(w, r, map[string]any{"Error": "Mastodon returned an invalid account"})
 		return
 	}
 
@@ -140,7 +140,7 @@ func (a *App) mastodonCallback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		a.render(w, r, "login.html", map[string]any{"Error": "no igrec account is linked to @" + subject})
+		a.renderLogin(w, r, map[string]any{"Error": "no igrec account is linked to @" + subject})
 		return
 	}
 	if err := a.startSession(w, user.ID); err != nil {
